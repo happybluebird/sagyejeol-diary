@@ -1,0 +1,1528 @@
+"use strict";
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const { parse, addDays, monthKey, shiftMonth, esc, clamp } = U;
+
+  const COLORS = ["#e58a8a", "#f0a35e", "#e2bd4a", "#8cc58a", "#62b6c9", "#7d9be0", "#b38fd9", "#a39a8f"];
+  const GCOLOR = "#7d9be0";
+  const BG_COLORS = ["#f6e3cf", "#fbe3ea", "#d9eef6", "#e1e8f6", "#e4efd9", "#f3ecd9", "#2a2724", "#ffffff"];
+  const ALARM_OPTS = [["", "알림 없음"], ["0", "정시"], ["5", "5분 전"], ["10", "10분 전"], ["30", "30분 전"], ["60", "1시간 전"], ["1440", "하루 전"]];
+  const TABS = [["home", "홈"], ["calendar", "캘린더"], ["diary", "다이어리"], ["alarms", "알람"], ["prefs", "설정"]];
+  const MOODS = [["great", "😆", "최고"], ["good", "🙂", "좋음"], ["soso", "😐", "보통"], ["sad", "😢", "슬픔"], ["angry", "😠", "화남"]];
+  const WEATHERS = [["sun", "☀️", "맑음"], ["cloud", "☁️", "흐림"], ["rain", "🌧️", "비"], ["snow", "❄️", "눈"], ["wind", "🍃", "바람"]];
+  const WNAME = { agenda: "오늘·내일", photo: "사진", date: "날짜", month: "미니 달력", today: "오늘 일정", mascot: "캐릭터", text: "글귀" };
+  const WSIZE = { agenda: 0.86, photo: 0.42, date: 0.36, month: 0.36, today: 0.42, mascot: 0.3, text: 0.5 };
+  const REPEAT = { once: "한 번", daily: "매일", weekdays: "평일", weekend: "주말", custom: "요일 선택" };
+  const ICONS = {
+    home: '<path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4v-5h-6v5H5a1 1 0 0 1-1-1z"/>',
+    calendar: '<rect x="4" y="5.5" width="16" height="14.5" rx="2.5"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/>',
+    diary: '<path d="M6 4h11a1 1 0 0 1 1 1v15H7.5A1.5 1.5 0 0 1 6 18.5z"/><path d="M6 18.5A1.5 1.5 0 0 1 7.5 17H18M9.5 8h5M9.5 11.5h5"/>',
+    alarms: '<path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 2H5z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
+    prefs: '<path d="M5 7h8M17 7h2M5 12h2M11 12h8M5 17h8M17 17h2"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="17" r="2"/>'
+  };
+
+  const S = {
+    tab: "home", ym: U.today().slice(0, 7), sel: U.today(), diaryDate: U.today(),
+    edit: false, selW: null, confirmReset: false, sheet: null, quickType: "event",
+    gBusy: false, gErr: null, gAt: 0, gRange: "", layout: {}, ringing: [], snooze: [], alarmMode: "daily"
+  };
+  let ST = null;
+  let dataVer = 0;
+  let memo = { key: "", items: [], marks: new Set() };
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const MQ = window.matchMedia("(max-width: 899px)");
+  const mobile = () => MQ.matches;
+  /* Claude 밖(깃허브 페이지, 홈 화면 앱)에서 열렸는지 */
+  const STANDALONE = !(window.claude && typeof window.claude.use === "function");
+  const installed = () => window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+  const VERSION = "ver1 (1.0.0)";
+  let installEvt = null;
+  /** Claude 밖에서 파일 저장: 휴대폰은 공유 시트, 그 밖에는 내려받기 */
+  async function saveBlob(blob, filename) {
+    try {
+      const file = new File([blob], filename, { type: blob.type });
+      if (window.matchMedia("(pointer: coarse)").matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file] });
+        return true;
+      }
+    } catch (e) {
+      if (e && e.name === "AbortError") return true;
+    }
+    try {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /* ---------- 공통 ---------- */
+  const season = () => (ST.season === "auto" ? U.seasonOf(new Date()) : ST.season);
+  const boardSeason = () => {
+    const s = ST.board.bg.season;
+    return !s || s === "auto" ? season() : s;
+  };
+  const col = (c) => (/^#[0-9a-f]{6}$/i.test(c || "") ? c : GCOLOR);
+  const mdata = (key) => Store.cached(key);
+  let toastTimer = 0;
+  function toast(msg, ms) {
+    const el = $("#toast");
+    el.textContent = msg;
+    el.classList.add("on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("on"), ms || 3400);
+  }
+  function seg(name, opts, value, cls) {
+    return `<div class="seg ${cls || ""}" role="group">${opts.map(([v, l]) =>
+      `<button type="button" class="${String(v) === String(value) ? "on" : ""}" aria-pressed="${String(v) === String(value)}" data-act="seg" data-name="${name}" data-v="${v}">${l}</button>`).join("")}</div>`;
+  }
+
+  /* ---------- 데이터 읽기 ---------- */
+  function localEventsOn(date) {
+    const out = [];
+    const mk = monthKey(date);
+    for (const key of [mk, shiftMonth(mk, -1)]) {
+      const m = mdata(key);
+      if (!m) continue;
+      for (const id in m.events) {
+        const e = m.events[id];
+        if (e.date <= date && date <= (e.endDate || e.date)) out.push(e);
+      }
+    }
+    return out;
+  }
+  function decorate(g) {
+    const m = mdata(monthKey(g.date));
+    const meta = (m && m.gmeta && m.gmeta[g.gid]) || {};
+    return Object.assign({}, g, { color: meta.color || GCOLOR, alarm: meta.alarm == null ? "" : meta.alarm });
+  }
+  function eventsOn(date) {
+    const list = localEventsOn(date).concat(ST.gcal ? G.eventsOn(date).map(decorate) : []);
+    return list.sort((a, b) => (a.allDay === b.allDay ? (a.start || "").localeCompare(b.start || "") || a.title.localeCompare(b.title) : a.allDay ? -1 : 1));
+  }
+  function todosOn(date) {
+    const m = mdata(monthKey(date));
+    return m ? Object.values(m.todos).filter((t) => t.date === date).sort((a, b) => (a.id < b.id ? -1 : 1)) : [];
+  }
+  function diaryOn(date) {
+    const m = mdata(monthKey(date));
+    return (m && m.diary[date.slice(8)]) || null;
+  }
+  const timeLabel = (e) => (e.allDay ? "종일" : U.fmtTime(e.start) + (e.end ? ` – ${U.fmtTime(e.end)}` : ""));
+
+  async function ensure(keys, quiet) {
+    try {
+      await Promise.all(keys.map((k) => Store.month(k)));
+      return true;
+    } catch (e) {
+      if (!quiet) toast("데이터를 불러오지 못했어요. 잠시 뒤 새로고침해 주세요.");
+      return false;
+    }
+  }
+  /** 한 번만 울리는 알람이 다음에 울릴 날짜: 오늘 그 시간이 지났으면 내일 */
+  function nextOnceDate(time) {
+    const t = U.today();
+    return time > U.hm(new Date()) ? t : addDays(t, 1);
+  }
+  function dataChanged() {
+    dataVer++;
+    render();
+  }
+
+  /* ---------- 구글 캘린더 ---------- */
+  function gRange() {
+    const t = U.today();
+    if (S.tab === "calendar") {
+      const [y, m] = S.ym.split("-").map(Number);
+      const grid = U.monthGrid(y, m - 1, ST.weekStart);
+      return [grid[0], addDays(grid[grid.length - 1], 1)];
+    }
+    return [addDays(t, -1), addDays(t, 9)];
+  }
+  async function loadG(force) {
+    if (!ST.gcal || !G.available()) return;
+    const [a, b] = gRange();
+    const key = a + "~" + b;
+    if (!force && key === S.gRange && Date.now() - S.gAt < 60000 && !S.gErr) return;
+    S.gBusy = true;
+    updateGStatus();
+    try {
+      await G.load(a, b, force);
+      const t = U.today();
+      if (!(a <= addDays(t, -1) && addDays(t, 3) <= b)) await G.load(addDays(t, -1), addDays(t, 3), force);
+      S.gErr = null;
+      S.gAt = Date.now();
+      S.gRange = key;
+    } catch (e) {
+      S.gErr = G.message(e);
+    }
+    S.gBusy = false;
+    dataChanged();
+  }
+  function gStatusHtml() {
+    if (!G.available()) return "";
+    if (!ST.gcal) return `<button class="btn sm" data-act="g-connect">구글 캘린더 연결</button>`;
+    if (S.gBusy) return `<span class="gstat">구글 일정 불러오는 중…</span>`;
+    if (S.gErr) return `<span class="gstat err">${esc(S.gErr)}</span><button class="btn sm" data-act="g-refresh">다시 시도</button>`;
+    const at = S.gAt ? `${U.fmtTime(U.hm(new Date(S.gAt)))} 동기화` : "연결됨";
+    return `<button class="btn sm ghost" data-act="g-refresh" title="구글 일정 새로고침"><i class="gdot"></i>구글 캘린더 · ${at}</button>`;
+  }
+  function updateGStatus() {
+    $$(".gbox").forEach((el) => { el.innerHTML = gStatusHtml(); });
+  }
+  function setGmeta(date, gid, meta, oldDate) {
+    if (oldDate && monthKey(oldDate) !== monthKey(date)) {
+      const om = mdata(monthKey(oldDate));
+      if (om && om.gmeta[gid]) { delete om.gmeta[gid]; Store.saveMonth(monthKey(oldDate)); }
+    }
+    const m = mdata(monthKey(date));
+    if (!m) return;
+    const plainMeta = meta.color === GCOLOR && (meta.alarm === "" || meta.alarm == null);
+    if (plainMeta && !m.gmeta[gid]) return;
+    if (plainMeta) delete m.gmeta[gid];
+    else m.gmeta[gid] = { color: meta.color, alarm: meta.alarm == null ? "" : meta.alarm };
+    Store.saveMonth(monthKey(date));
+  }
+
+  /* ---------- 목록 조각 ---------- */
+  function evRow(e, showDate) {
+    return `<li class="ev"><button class="ev-main" data-act="ev-open" data-id="${esc(e.id)}" data-date="${e.date}">
+      <i class="dot" style="--c:${col(e.color)}"></i>
+      <span class="ev-t">${esc(e.title)}</span>
+      <span class="ev-s">${showDate ? U.fmtShort(e.date) + " · " : ""}${timeLabel(e)}${e.place ? " · " + esc(e.place) : ""}</span></button>
+      ${e.alarm !== "" && e.alarm != null ? '<span class="badge bell">알림</span>' : ""}${e.g ? '<span class="badge g" title="구글 캘린더 일정">G</span>' : ""}</li>`;
+  }
+  function todoRow(t) {
+    return `<li class="todo ${t.done ? "done" : ""}"><label><input type="checkbox" data-on="todo-toggle" data-id="${t.id}" data-date="${t.date}" ${t.done ? "checked" : ""}><span>${esc(t.title)}</span></label>
+      <button class="x" data-act="todo-del" data-id="${t.id}" data-date="${t.date}" aria-label="할 일 삭제">×</button></li>`;
+  }
+  function quickAdd(date) {
+    return `<form class="quick" data-form="quick" data-date="${date}">
+      ${seg("quick", [["event", "일정"], ["todo", "할 일"]], S.quickType, "sm")}
+      <input id="quick-input" data-keep name="q" type="text" autocomplete="off" maxlength="200" aria-label="${S.quickType === "event" ? "일정 빠른 입력" : "할 일 빠른 입력"}" placeholder="${S.quickType === "event" ? "예: 오후 3시 회의" : "할 일을 적어 주세요"}">
+      <button class="btn primary sm" type="submit">추가</button></form>`;
+  }
+  function dayBlocks(date) {
+    const evs = eventsOn(date), tds = todosOn(date);
+    const done = tds.filter((t) => t.done).length;
+    return `<div class="blk"><div class="blk-h"><h3>일정</h3><button class="btn sm ghost" data-act="ev-new" data-date="${date}">자세히 추가</button></div>
+      ${evs.length ? `<ul class="list">${evs.map((e) => evRow(e)).join("")}</ul>` : '<p class="empty">일정이 없어요.</p>'}</div>
+      <div class="blk"><div class="blk-h"><h3>할 일</h3>${tds.length ? `<span class="count">${done}/${tds.length}</span>` : ""}</div>
+      ${tds.length ? `<ul class="list">${tds.map(todoRow).join("")}</ul>` : '<p class="empty">할 일이 없어요.</p>'}</div>
+      ${quickAdd(date)}`;
+  }
+
+  /* ---------- 홈 ---------- */
+  function hello() {
+    const h = new Date().getHours();
+    return h < 6 ? "고요한 새벽이에요" : h < 11 ? "좋은 아침이에요" : h < 18 ? "좋은 오후예요" : h < 22 ? "좋은 저녁이에요" : "오늘도 수고했어요";
+  }
+  function upcoming(from, days, limit) {
+    const out = [];
+    for (let i = 1; i <= days && out.length < limit; i++) {
+      const d = addDays(from, i);
+      for (const e of eventsOn(d)) if (e.date === d && out.length < limit) out.push(e);
+    }
+    return out;
+  }
+  function todayPanel() {
+    const t = U.today(), d = new Date();
+    const hol = U.holiday(t);
+    const up = upcoming(t, 7, 4);
+    return `<div class="panel">
+      <p class="hello">${hello()}</p>
+      <h1 class="bigdate">${d.getMonth() + 1}월 ${d.getDate()}일 <span class="${d.getDay() === 0 || hol ? "sun" : d.getDay() === 6 ? "sat" : ""}">${U.DOW[d.getDay()]}요일</span></h1>
+      ${hol ? `<p class="holname">${esc(hol)}</p>` : ""}
+      <div class="gbox">${gStatusHtml()}</div>
+      ${dayBlocks(t)}
+      <div class="blk"><div class="blk-h"><h3>다가오는 일정</h3></div>
+      ${up.length ? `<ul class="list">${up.map((e) => evRow(e, true)).join("")}</ul>` : '<p class="empty">앞으로 7일 동안 잡힌 일정이 없어요.</p>'}</div>
+    </div>`;
+  }
+  function inspector(w) {
+    return `<div class="insp"><h3>${WNAME[w.type]} 위젯</h3>
+      <label class="f"><span>크기</span><input id="w-size" type="range" min="8" max="160" value="${Math.round(w.w * 100)}" data-on="w-size"></label>
+      <label class="f"><span>기울기</span><input id="w-rot" type="range" min="-30" max="30" value="${Math.round(w.rot || 0)}" data-on="w-rot"></label>
+      ${w.type === "photo" ? `<div class="f"><span>모양</span>${seg("w-shape", [["card", "테두리"], ["plain", "사진만"], ["circle", "동그라미"]], w.shape || "card", "sm")}</div>` : ""}
+      ${w.type === "text" ? `<label class="f"><span>글</span><textarea id="w-text" data-keep rows="2" maxlength="120" data-on="w-text">${esc(w.text || "오늘도 한 걸음")}</textarea></label>
+        <div class="f"><span>글자 모양</span>${seg("w-tone", [["card", "카드"], ["dark", "진한 글씨"], ["light", "흰 글씨"]], w.tone || "card", "sm")}</div>` : ""}
+      <div class="btnrow"><button class="btn sm" data-act="w-front">맨 앞으로</button><button class="btn sm danger ghost" data-act="w-del">위젯 삭제</button></div></div>`;
+  }
+  function editPanel() {
+    const b = ST.board;
+    const w = b.widgets.find((x) => x.id === S.selW);
+    return `<div class="panel">
+      <h2 class="ptitle">홈 화면 꾸미기</h2>
+      <div class="f"><span>화면 비율</span>${seg("aspect", [["phone", "휴대폰"], ["desktop", "PC"], ["square", "정사각"]], b.aspect)}</div>
+      <div class="f"><span>배경</span>${seg("bgtype", [["season", "계절"], ["color", "단색"], ["photo", "내 사진"]], b.bg.type)}</div>
+      ${b.bg.type === "season" ? `<div class="f"><span>계절 풍경</span>${seg("bgseason", [["auto", "자동"], ["spring", "봄"], ["summer", "여름"], ["autumn", "가을"], ["winter", "겨울"]], b.bg.season || "auto", "sm")}</div>` : ""}
+      ${b.bg.type === "color" ? `<div class="f"><span>배경색</span><div class="swatches">${BG_COLORS.map((c) =>
+        `<button type="button" class="sw ${c === b.bg.color ? "on" : ""}" style="--c:${c}" data-act="bg-swatch" data-v="${c}" aria-label="배경색 ${c}"></button>`).join("")}
+        <input id="bg-color" type="color" value="${col(b.bg.color)}" data-on="bg-color" aria-label="직접 고르기"></div></div>` : ""}
+      ${b.bg.type === "photo" ? `<div class="f"><span>배경 사진</span><label class="btn sm filebtn"><input id="bg-photo" type="file" accept="image/*" data-on="bg-photo">${b.bg.photo ? "사진 바꾸기" : "사진 고르기"}</label></div>` : ""}
+      <label class="f"><span>밝기</span><input id="bg-dim" type="range" min="-50" max="50" value="${Number(b.bg.dim) || 0}" data-on="bg-dim"></label>
+      <div class="f"><span>위젯 추가</span><div class="adds">
+        <label class="btn sm filebtn"><input id="add-photo" type="file" accept="image/*" data-on="add-photo">내 사진</label>
+        ${["agenda", "date", "month", "today", "mascot", "text"].map((t) => `<button class="btn sm" data-act="add-w" data-t="${t}">${WNAME[t]}</button>`).join("")}</div></div>
+      ${w ? inspector(w) : '<p class="hint">위젯을 누르면 크기·기울기·모양을 바꿀 수 있어요. 끌어서 옮기고, 오른쪽 아래 손잡이로 크기를 조절하세요.</p>'}
+      <div class="btnrow"><button class="btn sm ghost" data-act="board-reset">${S.confirmReset ? "정말 처음 배치로 되돌리기" : "처음 배치로 되돌리기"}</button></div>
+    </div>`;
+  }
+  const boardTools = () => (S.edit
+    ? '<button class="btn primary" data-act="edit-done">꾸미기 완료</button>'
+    : '<label class="btn filebtn"><input id="add-photo-quick" type="file" accept="image/*" data-on="add-photo">내 사진 추가</label><button class="btn" data-act="edit-start">꾸미기</button>')
+    + '<button class="btn" data-act="export-open">배경화면으로 저장</button>';
+  const todayTitle = () => { const d = new Date(); return `${d.getMonth() + 1}월 ${d.getDate()}일 ${U.DOW[d.getDay()]}요일`; };
+  function viewHome() {
+    return `<div class="home ${S.edit ? "is-edit" : ""}">
+      <header class="cal-head mhead"><div class="navs"><h1 id="mhead-t">${todayTitle()}</h1></div></header>
+      <section class="board-area" id="board-area">
+        <div class="board" id="board"><canvas id="board-canvas" role="img" aria-label="계절 홈 화면"></canvas><div class="handles" id="handles"></div></div>
+        <div class="board-tools" id="board-tools">${boardTools()}</div>
+      </section>
+      <aside class="side" id="side">${S.edit ? editPanel() : todayPanel()}</aside></div>`;
+  }
+
+  /* ---------- 홈 화면 그리기 ---------- */
+  let raf = 0, lastFrame = 0, dirty = true;
+  function envData() {
+    const t = U.today();
+    const key = t + "|" + dataVer + "|" + ST.weekStart;
+    if (memo.key !== key) {
+      const itemsOf = (day) => eventsOn(day).map((e) => ({ title: e.title, time: e.allDay ? "종일" : U.fmtTime(e.start), color: col(e.color) }))
+        .concat(todosOn(day).map((x) => ({ title: x.title, time: x.done ? "완료" : "할 일", color: "#a39a8f", done: x.done })));
+      const items = itemsOf(t), items2 = itemsOf(addDays(t, 1));
+      const marks = new Set();
+      const [y, m] = t.split("-").map(Number);
+      const days = new Date(y, m, 0).getDate();
+      for (let i = 1; i <= days; i++) {
+        const d = `${t.slice(0, 8)}${U.pad(i)}`;
+        if (eventsOn(d).length) marks.add(d);
+      }
+      memo = { key, items, items2, marks };
+    }
+    return memo;
+  }
+  function boardEnv(t) {
+    const d = envData();
+    return {
+      season: boardSeason(), now: new Date(), today: U.today(), tomorrow: addDays(U.today(), 1), weekStart: ST.weekStart, t,
+      items: d.items, items2: d.items2, marks: d.marks, holiday: U.holiday, img: (ref) => Img.get(ref, requestRender)
+    };
+  }
+  const animated = () => ST.board.bg.type === "season" && !reduced;
+  function requestRender() {
+    dirty = true;
+    if (!raf) raf = requestAnimationFrame(frame);
+  }
+  function frame(ts) {
+    raf = 0;
+    const cv = $("#board-canvas");
+    if (!cv || S.tab !== "home") return;
+    const anim = animated();
+    if (dirty || (anim && ts - lastFrame > 33)) {
+      lastFrame = ts;
+      dirty = false;
+      S.layout = Board.render(cv.getContext("2d"), cv.width, cv.height, ST.board, boardEnv(ts / 1000));
+      syncHandles();
+    }
+    if (anim && !document.hidden) raf = requestAnimationFrame(frame);
+  }
+  function fitBoard() {
+    const area = $("#board-area"), el = $("#board"), cv = $("#board-canvas");
+    if (!area || !el) return;
+    const ar = Board.ASPECT[ST.board.aspect] || Board.ASPECT.desktop;
+    const wide = window.matchMedia("(min-width: 900px)").matches;
+    const maxW = area.clientWidth;
+    const maxH = wide ? Math.max(260, area.clientHeight - 64) : Math.round(window.innerHeight * 0.6);
+    let w = maxW, h = w / ar;
+    if (h > maxH) { h = maxH; w = h * ar; }
+    el.style.width = Math.round(w) + "px";
+    el.style.height = Math.round(h) + "px";
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    cv.width = Math.max(2, Math.round(w * dpr));
+    cv.height = Math.max(2, Math.round(h * dpr));
+    requestRender();
+  }
+  function syncHandles() {
+    const box = $("#handles"), cv = $("#board-canvas");
+    if (!box || !cv) return;
+    if (!S.edit) { if (box.firstChild) box.innerHTML = ""; return; }
+    const k = cv.width / (cv.clientWidth || cv.width);
+    const ids = ST.board.widgets.map((w) => w.id);
+    $$(".h", box).forEach((el) => { if (!ids.includes(el.dataset.id)) el.remove(); });
+    ST.board.widgets.forEach((wd, i) => {
+      const L = S.layout[wd.id];
+      if (!L) return;
+      let el = $$(".h", box).find((x) => x.dataset.id === wd.id);
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "h";
+        el.dataset.id = wd.id;
+        el.tabIndex = 0;
+        el.setAttribute("role", "button");
+        el.setAttribute("aria-label", WNAME[wd.type] + " 위젯. 화살표 키로 옮기고 Delete 키로 지웁니다");
+        el.innerHTML = '<i class="knob" aria-hidden="true"></i>';
+        box.appendChild(el);
+      }
+      el.classList.toggle("on", wd.id === S.selW);
+      el.style.zIndex = String(i + 1);
+      el.style.width = L.w / k + "px";
+      el.style.height = L.h / k + "px";
+      el.style.left = (L.cx - L.w / 2) / k + "px";
+      el.style.top = (L.cy - L.h / 2) / k + "px";
+      el.style.transform = `rotate(${L.rot}deg)`;
+    });
+  }
+  function selectWidget(id) {
+    if (S.selW === id) return;
+    S.selW = id;
+    S.confirmReset = false;
+    const side = $("#side");
+    if (side && S.edit) side.innerHTML = editPanel();
+    syncHandles();
+  }
+  function onHandleDown(e) {
+    if (!S.edit) return;
+    const h = e.target.closest(".h");
+    if (!h) { selectWidget(null); return; }
+    const wd = ST.board.widgets.find((x) => x.id === h.dataset.id);
+    if (!wd) return;
+    e.preventDefault();
+    selectWidget(wd.id);
+    const resize = e.target.classList.contains("knob");
+    const rect = $("#board").getBoundingClientRect();
+    const st = { x: e.clientX, y: e.clientY, wx: wd.x, wy: wd.y, ww: wd.w, cx: rect.left + wd.x * rect.width, cy: rect.top + wd.y * rect.height };
+    const d0 = Math.hypot(st.x - st.cx, st.y - st.cy) || 1;
+    const move = (ev) => {
+      if (resize) {
+        wd.w = clamp(st.ww * (Math.hypot(ev.clientX - st.cx, ev.clientY - st.cy) / d0), 0.08, 1.6);
+        const r = $("#w-size");
+        if (r) r.value = String(Math.round(wd.w * 100));
+      } else {
+        wd.x = clamp(st.wx + (ev.clientX - st.x) / rect.width, 0, 1);
+        wd.y = clamp(st.wy + (ev.clientY - st.y) / rect.height, 0, 1);
+      }
+      requestRender();
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      Store.saveSettings();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  }
+  function removeWidget(id) {
+    const i = ST.board.widgets.findIndex((x) => x.id === id);
+    if (i < 0) return;
+    const [wd] = ST.board.widgets.splice(i, 1);
+    if (wd.type === "photo" && wd.src) Img.remove(wd.src);
+    if (S.selW === id) S.selW = null;
+    Store.saveSettings();
+    render();
+  }
+  async function pickImage(input) {
+    const file = input.files && input.files[0];
+    input.value = "";
+    if (!file) return null;
+    try {
+      toast("사진을 넣는 중이에요…");
+      return await Img.put(file);
+    } catch (e) {
+      const code = e && e.code;
+      toast(code === "too_large" ? "사진이 너무 커요. 더 작은 사진으로 올려 주세요."
+        : code === "quota_or_state" ? "저장 공간이 가득 찼어요. 안 쓰는 사진을 지운 뒤 다시 올려 주세요."
+        : "이 사진은 열 수 없어요. JPG나 PNG 파일로 올려 주세요.");
+      return null;
+    }
+  }
+
+  /* ---------- 캘린더 ---------- */
+  function viewCalendar() {
+    const [y, m] = S.ym.split("-").map(Number);
+    const grid = U.monthGrid(y, m - 1, ST.weekStart);
+    const t = U.today();
+    const dows = Array.from({ length: 7 }, (_, i) => (ST.weekStart + i) % 7);
+    const cells = grid.map((date) => {
+      const d = parse(date);
+      const hol = U.holiday(date);
+      const evs = eventsOn(date), tds = todosOn(date), di = diaryOn(date);
+      const cls = ["cell", date.slice(0, 7) !== S.ym && "out", date === t && "today", date === S.sel && "sel",
+        (d.getDay() === 0 || hol) && "sun", d.getDay() === 6 && !hol && "sat"].filter(Boolean).join(" ");
+      const chips = evs.slice(0, 3).map((e) => `<span class="chip" style="--c:${col(e.color)}">${esc(e.title)}</span>`).join("");
+      const more = evs.length > 3 ? `<span class="more">+${evs.length - 3}</span>` : "";
+      const marks = (tds.length ? `<span class="mark">${tds.filter((x) => x.done).length}/${tds.length}</span>` : "") +
+        (di && (di.text || di.mood) ? '<span class="mark pen" title="일기 있음">일기</span>' : "");
+      return `<button class="${cls}" data-act="pick" data-date="${date}" aria-pressed="${date === S.sel}" aria-label="${U.fmtDate(date)}${hol ? ", " + esc(hol) : ""}, 일정 ${evs.length}개">
+        <span class="top"><span class="num">${d.getDate()}</span>${hol ? `<span class="hol">${esc(hol)}</span>` : ""}</span>
+        <span class="chips">${chips}${more}</span><span class="marks">${marks}</span></button>`;
+    }).join("");
+    const selHol = U.holiday(S.sel);
+    const mob = mobile();
+    return `<div class="calwrap">
+      <section class="cal">
+        <header class="cal-head">
+          <div class="navs"><button class="ibtn" data-act="month" data-v="-1" aria-label="이전 달">‹</button>
+            <h1>${y}년 ${m}월</h1>
+            <button class="ibtn" data-act="month" data-v="1" aria-label="다음 달">›</button>
+            <button class="btn sm" data-act="month-today">오늘</button></div>
+          ${mob ? "" : `<div class="tools"><div class="gbox">${gStatusHtml()}</div>${seg("weekstart", [[0, "일요일 시작"], [1, "월요일 시작"]], ST.weekStart, "sm")}</div>`}
+        </header>
+        <div class="grid" style="--rows:${grid.length / 7}">
+          ${dows.map((dw) => `<div class="dow ${dw === 0 ? "sun" : dw === 6 ? "sat" : ""}">${U.DOW[dw]}</div>`).join("")}
+          ${cells}
+        </div>
+      </section>
+      ${mob ? "" : `<aside class="side"><div class="panel">
+        <h2 class="ptitle">${U.fmtDate(S.sel)}</h2>
+        ${selHol ? `<p class="holname">${esc(selHol)}</p>` : ""}
+        ${dayBlocks(S.sel)}
+        ${diaryBlock(S.sel)}
+      </div></aside>`}</div>`;
+  }
+  function diaryBlock(date) {
+    const di = diaryOn(date);
+    const has = di && (di.text || di.mood);
+    return `<div class="blk"><div class="blk-h"><h3>일기</h3><button class="btn sm ghost" data-act="diary-go" data-date="${date}">${has ? "이어 쓰기" : "일기 쓰기"}</button></div>
+      ${has ? `<p class="snip">${di.mood ? (MOODS.find((x) => x[0] === di.mood) || [])[1] + " " : ""}${esc((di.text || "").slice(0, 120))}</p>` : '<p class="empty">아직 쓴 일기가 없어요.</p>'}</div>`;
+  }
+
+  /* ---------- 다이어리 ---------- */
+  function setDiary(date, patch) {
+    const m = mdata(monthKey(date));
+    if (!m) return;
+    const k = date.slice(8);
+    const next = Object.assign({}, m.diary[k] || {}, patch);
+    if (!next.text && !next.mood && !next.weather && !next.photo) delete m.diary[k];
+    else m.diary[k] = next;
+    Store.saveMonth(monthKey(date));
+    dataVer++;
+  }
+  function viewDiary() {
+    const date = S.diaryDate, t = U.today();
+    const ws = U.weekStartOf(date, ST.weekStart);
+    const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
+    const e = diaryOn(date) || {};
+    const m = mdata(monthKey(date));
+    const keys = m ? Object.keys(m.diary).filter((k) => m.diary[k].text || m.diary[k].mood || m.diary[k].photo).sort().reverse() : [];
+    const strip = days.map((d) => {
+      const dd = parse(d), x = diaryOn(d), hol = U.holiday(d);
+      return `<button class="wd ${d === date ? "on" : ""} ${d === t ? "today" : ""} ${dd.getDay() === 0 || hol ? "sun" : dd.getDay() === 6 ? "sat" : ""}" data-act="diary-go" data-date="${d}" aria-pressed="${d === date}" aria-label="${U.fmtDate(d)}">
+        <span>${U.DOW[dd.getDay()]}</span><b>${dd.getDate()}</b><i class="${x && (x.text || x.mood || x.photo) ? "has" : ""}"></i></button>`;
+    }).join("");
+    return `<div class="diary">
+      <section class="dmain">
+        <header class="cal-head"><div class="navs">
+          <button class="ibtn" data-act="diary-week" data-v="-7" aria-label="이전 주">‹</button>
+          <h1>${parse(date).getFullYear()}년 ${parse(date).getMonth() + 1}월</h1>
+          <button class="ibtn" data-act="diary-week" data-v="7" aria-label="다음 주">›</button>
+          <button class="btn sm" data-act="diary-go" data-date="${t}">오늘</button></div>
+          <div class="tools"><label class="jump">날짜로 가기 <input id="diary-jump" type="date" value="${date}" data-on="diary-jump"></label></div></header>
+        <div class="week">${strip}</div>
+        <article class="entry">
+          <div class="entry-h"><h2>${U.fmtDate(date)}</h2><span class="saved" id="diary-saved">쓰는 대로 자동 저장</span></div>
+          <div class="pickrow"><span class="lab">기분</span>${MOODS.map(([k, em, l]) =>
+            `<button class="pick ${e.mood === k ? "on" : ""}" data-act="diary-mood" data-v="${k}" aria-pressed="${e.mood === k}" title="${l}"><span aria-hidden="true">${em}</span><small>${l}</small></button>`).join("")}</div>
+          <div class="pickrow"><span class="lab">날씨</span>${WEATHERS.map(([k, em, l]) =>
+            `<button class="pick ${e.weather === k ? "on" : ""}" data-act="diary-weather" data-v="${k}" aria-pressed="${e.weather === k}" title="${l}"><span aria-hidden="true">${em}</span><small>${l}</small></button>`).join("")}</div>
+          <textarea id="diary-text" data-keep data-on="diary-input" rows="9" maxlength="20000" aria-label="일기 내용" placeholder="오늘 하루는 어땠나요?">${esc(e.text || "")}</textarea>
+          ${e.photo ? `<figure class="dphoto"><img src="${esc(Img.url(e.photo))}" alt="일기 사진"><button class="btn sm ghost danger" data-act="diary-photo-del">사진 지우기</button></figure>`
+            : '<label class="btn sm filebtn"><input id="diary-photo" type="file" accept="image/*" data-on="diary-photo">사진 추가</label>'}
+        </article>
+      </section>
+      <aside class="side"><div class="panel"><h2 class="ptitle">${parse(date).getMonth() + 1}월에 쓴 일기 <span class="count">${keys.length}</span></h2>
+        ${keys.length ? `<ul class="dlist">${keys.map((k) => {
+          const x = m.diary[k], d = `${monthKey(date)}-${k}`;
+          return `<li><button data-act="diary-go" data-date="${d}" class="${d === date ? "on" : ""}">
+            <b>${Number(k)}일 ${U.DOW[parse(d).getDay()]}요일 ${x.mood ? (MOODS.find((q) => q[0] === x.mood) || [])[1] : ""}${x.weather ? (WEATHERS.find((q) => q[0] === x.weather) || [])[1] : ""}</b>
+            <span>${esc((x.text || (x.photo ? "사진 한 장" : "")).slice(0, 80))}</span></button></li>`;
+        }).join("")}</ul>` : '<p class="empty">이번 달 첫 일기를 남겨 보세요.</p>'}
+      </div></aside></div>`;
+  }
+
+  /* ---------- 알람 ---------- */
+  const alarmOn = (a, date) => {
+    const dw = parse(date).getDay();
+    return a.repeat === "once" ? a.date === date : a.repeat === "daily" ? true : a.repeat === "weekdays" ? dw >= 1 && dw <= 5
+      : a.repeat === "weekend" ? dw === 0 || dw === 6 : Array.isArray(a.days) && a.days.includes(dw);
+  };
+  function repeatText(a) {
+    if (a.repeat === "once") return U.fmtShort(a.date || U.today()) + " 한 번";
+    if (a.repeat === "custom") return (a.days || []).slice().sort().map((d) => U.DOW[d]).join("·") + "요일마다";
+    return REPEAT[a.repeat];
+  }
+  function eventTriggerAt(e) {
+    if (e.alarm === "" || e.alarm == null) return null;
+    const at = parse(e.date);
+    const [h, m] = (e.allDay ? "09:00" : e.start || "09:00").split(":").map(Number);
+    at.setHours(h, m, 0, 0);
+    return new Date(at.getTime() - Number(e.alarm) * 60000);
+  }
+  function collectTriggers(from, days) {
+    const out = [];
+    for (let i = 0; i < days; i++) {
+      const d = addDays(from, i);
+      for (const e of eventsOn(d)) {
+        if (e.date !== d) continue;
+        const at = eventTriggerAt(e);
+        if (at) out.push({ at, title: e.title, sub: `${U.fmtShort(e.date)} ${e.allDay ? "종일" : U.fmtTime(e.start)} 일정`, key: "e:" + e.id + ":" + d });
+      }
+      for (const a of ST.alarms) {
+        if (!a.on || !alarmOn(a, d)) continue;
+        const at = parse(d);
+        const [h, m] = a.time.split(":").map(Number);
+        at.setHours(h, m, 0, 0);
+        out.push({ at, title: a.label || "알람", sub: U.fmtTime(a.time) + " 알람", key: "a:" + a.id + ":" + d, alarmId: a.id, once: a.repeat === "once" });
+      }
+    }
+    return out.concat(S.snooze).sort((x, y) => x.at - y.at);
+  }
+  function viewAlarms() {
+    const now = Date.now();
+    const next = collectTriggers(U.today(), 3).filter((x) => x.at.getTime() > now).slice(0, 6);
+    const list = ST.alarms.slice().sort((a, b) => a.time.localeCompare(b.time));
+    const d = new Date(now + 3600000);
+    const mode = S.alarmMode;
+    return `<div class="alarms">
+      <section class="amain">
+        <header class="cal-head"><div class="navs"><h1>알람</h1></div></header>
+        <form class="card aform" data-form="alarm" data-mode="${mode}">
+          <h2>새 알람</h2>
+          <div class="row2"><label class="f"><span>시간</span><input id="al-time" name="time" type="time" required value="${U.pad(d.getHours())}:00"></label>
+            <label class="f"><span>이름</span><input id="al-label" data-keep name="label" type="text" maxlength="60" placeholder="예: 물 마시기"></label></div>
+          <div class="f"><span>반복</span>${seg("alarm-mode", Object.entries(REPEAT), mode, "sm")}</div>
+          ${mode === "once" ? `<label class="f"><span>날짜</span><input id="al-date" name="date" type="date" value="${U.today()}"></label>` : ""}
+          ${mode === "custom" ? `<div class="f"><span>요일</span><div class="days">${[0, 1, 2, 3, 4, 5, 6].map((i) => (ST.weekStart + i) % 7).map((dw) =>
+            `<label><input type="checkbox" name="day" value="${dw}" id="al-day-${dw}"><span>${U.DOW[dw]}</span></label>`).join("")}</div></div>` : ""}
+          <div class="btnrow"><button class="btn primary" type="submit">알람 추가</button></div>
+        </form>
+        <div class="card"><h2>내 알람 <span class="count">${list.length}</span></h2>
+          ${list.length ? `<ul class="alist">${list.map((a) => `<li class="${a.on ? "" : "off"}">
+            <div class="atime">${U.fmtTime(a.time)}</div>
+            <div class="ainfo"><b>${esc(a.label || "알람")}</b><span>${esc(repeatText(a))}</span></div>
+            <label class="switch"><input type="checkbox" data-on="alarm-toggle" data-id="${a.id}" ${a.on ? "checked" : ""} aria-label="${esc(a.label || "알람")} 켜기"><i></i></label>
+            <button class="x" data-act="alarm-del" data-id="${a.id}" aria-label="알람 삭제">×</button></li>`).join("")}</ul>`
+            : '<p class="empty">아직 알람이 없어요. 위에서 시간을 정해 추가해 보세요.</p>'}</div>
+      </section>
+      <aside class="side"><div class="panel"><h2 class="ptitle">곧 울릴 알림</h2>
+        ${next.length ? `<ul class="list">${next.map((x) => `<li class="ev"><div class="ev-main static"><i class="dot" style="--c:var(--accent)"></i>
+          <span class="ev-t">${esc(x.title)}</span><span class="ev-s">${U.fmtShort(U.ymd(x.at))} ${U.fmtTime(U.hm(x.at))}에 울림 · ${esc(x.sub)}</span></div></li>`).join("")}</ul>`
+          : '<p class="empty">3일 안에 울릴 알림이 없어요.</p>'}
+        <p class="hint">알람은 이 앱이 열려 있는 동안 울립니다. 일정을 구글 캘린더에 저장하면 휴대폰 구글 캘린더 알림도 함께 받아요.</p>
+        ${deskAlarmHtml()}
+      </div></aside></div>`;
+  }
+
+  /* ---------- 설정 ---------- */
+  function deskAlarmHtml() {
+    if (!Desk.api || !Desk.api.notification) return "";
+    const st = Desk.perm.notifications;
+    if (st === "granted") return '<p class="hint ok">데스크톱 알림이 켜져 있어요.</p>';
+    if (st === "unavailable") return "";
+    return `<div class="btnrow"><button class="btn sm" data-act="desk-notif">${st === "denied" ? "데스크톱 알림 권한 열기" : "데스크톱 알림 켜기"}</button></div>`;
+  }
+  function viewPrefs() {
+    const where = Store.backend === "db" ? "Claude 계정의 이 앱 전용 저장소에 저장돼요. 다른 기기에서 열어도 같은 내용이 보입니다."
+      : Store.backend === "local-fallback" ? "저장소에 연결하지 못해 지금은 이 브라우저에만 저장하고 있어요. 새로고침하면 다시 연결을 시도합니다."
+      : "이 브라우저에만 저장돼요.";
+    const canInstall = Desk.install === "available";
+    return `<div class="prefs">
+      <header class="cal-head"><div class="navs"><h1>설정</h1></div></header>
+      <section class="card"><h2>달력</h2>
+        <div class="prow"><div><b>한 주의 시작</b><span>캘린더, 다이어리, 미니 달력 위젯에 함께 적용돼요.</span></div>${seg("weekstart", [[0, "일요일"], [1, "월요일"]], ST.weekStart)}</div>
+        <div class="prow"><div><b>계절 테마</b><span>자동은 3~5월 봄, 6~8월 여름, 9~11월 가을, 12~2월 겨울이에요.</span></div>${seg("season", [["auto", "자동"], ["spring", "봄"], ["summer", "여름"], ["autumn", "가을"], ["winter", "겨울"]], ST.season, "sm")}</div>
+        <p class="hint">공휴일은 2026·2027년 월력요항 기준으로 표시합니다(대체공휴일 포함). 다른 해는 날짜가 고정된 공휴일만 나와요.</p>
+      </section>
+      <section class="card"><h2>구글 캘린더</h2>
+        ${!G.available() ? `<p class="hint">${STANDALONE ? "홈 화면 앱 ver1에는 구글 캘린더 연동이 들어 있지 않아요. 연동은 Claude 안에서 여는 버전에서만 동작합니다." : "이 화면에서는 구글 캘린더 연동을 쓸 수 없어요. Claude에서 이 앱을 열고, 구글 캘린더 커넥터가 연결되어 있는지 확인해 주세요."}</p>`
+        : `<div class="prow"><div><b>양방향 연동</b><span>구글 일정을 불러오고, 여기서 만든 일정을 구글 캘린더에 저장합니다.</span></div>
+            <div class="gbox">${gStatusHtml()}</div></div>
+          ${ST.gcal ? `<div class="prow"><div><b>새 일정을 저장할 곳</b><span>일정을 만들 때마다 바꿀 수도 있어요.</span></div>${seg("gdefault", [["0", "이 앱"], ["1", "구글 캘린더"]], ST.gcalDefault ? "1" : "0")}</div>
+          <div class="btnrow"><button class="btn sm ghost" data-act="g-off">연동 끄기</button></div>` : ""}
+          <p class="hint">구글 일정은 구글에 그대로 있어요. 이 앱에서 고치거나 지우면 구글 캘린더에도 바로 반영됩니다.</p>`}
+      </section>
+      <section class="card"><h2>알람</h2>
+        <div class="prow"><div><b>알람 소리</b><span>알림이 울릴 때 짧은 벨 소리를 냅니다.</span></div>
+          <div class="btnrow"><button class="btn sm" data-act="sound-test">소리 들어보기</button><label class="switch"><input id="pref-sound" type="checkbox" data-on="sound" ${ST.sound ? "checked" : ""} aria-label="알람 소리"><i></i></label></div></div>
+        ${Desk.api && Desk.api.tray ? `<div class="prow"><div><b>메뉴 막대에 두기</b><span>맥에서는 창을 닫아도 앱이 남아 알람을 계속 울려요.</span></div>
+          <label class="switch"><input id="pref-tray" type="checkbox" data-on="tray" ${ST.tray ? "checked" : ""} aria-label="메뉴 막대에 두기"><i></i></label></div>` : ""}
+        ${deskAlarmHtml()}
+        <p class="hint">알람은 이 앱이 열려 있는 동안 울립니다.</p>
+      </section>
+      ${canInstall ? `<section class="card"><h2>컴퓨터 앱으로 설치</h2>
+        <div class="prow"><div><b>사계절 다이어리 앱</b><span>따로 뜨는 창과 아이콘으로 쓰고, 데스크톱 알림을 받을 수 있어요.</span></div><button class="btn primary sm" data-act="desk-install">앱으로 설치</button></div></section>` : ""}
+      ${STANDALONE && !installed() ? `<section class="card"><h2>홈 화면에 추가</h2>
+        ${installEvt ? '<div class="prow"><div><b>앱으로 설치</b><span>홈 화면 아이콘으로 열고 전체 화면으로 씁니다.</span></div><button class="btn primary sm" data-act="pwa-install">설치</button></div>' : ""}
+        <p class="hint">아이폰: Safari 아래쪽 공유 버튼 → 홈 화면에 추가. 안드로이드: Chrome 메뉴(⋮) → 홈 화면에 추가 또는 앱 설치.</p></section>` : ""}
+      <section class="card"><h2>데이터</h2>
+        <div class="prow"><div><b>저장 위치</b><span>${where}</span></div>
+          <div class="btnrow"><button class="btn sm" data-act="backup">백업 파일 받기</button>
+          <label class="btn sm filebtn"><input id="restore-file" type="file" accept="application/json,.json" data-on="restore">백업 불러오기</label></div></div>
+        ${S.restore ? `<div class="prow"><div><b>백업으로 덮어쓸까요?</b><span>${esc(S.restore.label)} 지금 설정과 같은 달의 기록이 백업 내용으로 바뀝니다. 사진은 백업에 들어 있지 않아요.</span></div>
+          <div class="btnrow"><button class="btn sm danger" data-act="restore-yes">덮어쓰기</button><button class="btn sm ghost" data-act="restore-no">취소</button></div></div>` : ""}
+        <p class="hint">${VERSION}${STANDALONE ? " · 기록은 이 기기에만 있으니 가끔 백업 파일을 받아 두세요." : ""}</p>
+      </section></div>`;
+  }
+
+  /* ---------- 시트(일정 편집, 배경화면 저장) ---------- */
+  function newEvent(date, patch) {
+    return Object.assign({
+      id: U.uid(), title: "", date, endDate: date, allDay: true, start: "09:00", end: "10:00",
+      color: COLORS[{ spring: 0, summer: 4, autumn: 1, winter: 5 }[season()]],
+      alarm: "", place: "", memo: "", target: ST.gcal && ST.gcalDefault && G.available() ? "google" : "local"
+    }, patch || {});
+  }
+  function openEvent(ev, isNew) {
+    const back = S.sheet && S.sheet.type === "day" ? S.sheet.date : null;
+    S.sheet = { type: "event", ev: U.clone(ev), orig: U.clone(ev), isNew, del: false, busy: false, err: null, back };
+    renderSheet();
+    const el = $("#ev-title");
+    if (el && isNew) el.focus();
+  }
+  function readEventForm() {
+    const f = $("#ev-form"), sh = S.sheet;
+    if (!f || !sh || sh.type !== "event") return;
+    const e = sh.ev, v = (n) => (f.elements[n] ? f.elements[n].value : "");
+    e.title = v("title");
+    e.allDay = f.elements.allDay.checked;
+    e.date = v("date") || e.date;
+    e.endDate = v("endDate") || e.date;
+    e.start = v("start") || e.start;
+    e.end = v("end") || e.end;
+    e.alarm = v("alarm");
+    e.place = v("place");
+    e.memo = v("memo");
+    if (f.elements.target) e.target = f.elements.target.value;
+  }
+  function sheetEvent() {
+    const sh = S.sheet, e = sh.ev;
+    const canG = ST.gcal && G.available();
+    return `<div class="sheet-back" data-act="sheet-back"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <form id="ev-form" data-form="event" class="${e.allDay ? "allday" : ""}">
+        <header><h2 id="sheet-title">${sh.isNew ? "새 일정" : "일정 수정"}</h2>${e.g ? '<span class="badge g">구글 캘린더</span>' : ""}</header>
+        <label class="f"><span>제목</span><input id="ev-title" name="title" type="text" maxlength="200" value="${esc(e.title)}" placeholder="무슨 일정인가요?"></label>
+        <label class="check"><input id="ev-allday" name="allDay" type="checkbox" ${e.allDay ? "checked" : ""} data-on="ev-allday"><span>하루 종일</span></label>
+        <div class="row2"><label class="f"><span>시작 날짜</span><input id="ev-date" name="date" type="date" value="${e.date}"></label>
+          <label class="f timeonly"><span>시작 시간</span><input id="ev-start" name="start" type="time" value="${e.start || "09:00"}"></label></div>
+        <div class="row2"><label class="f"><span>끝 날짜</span><input id="ev-enddate" name="endDate" type="date" value="${e.endDate || e.date}"></label>
+          <label class="f timeonly"><span>끝 시간</span><input id="ev-end" name="end" type="time" value="${e.end || "10:00"}"></label></div>
+        <div class="f"><span>색</span><div class="swatches">${COLORS.map((c) =>
+          `<button type="button" class="sw ${c === e.color ? "on" : ""}" style="--c:${c}" data-act="ev-color" data-v="${c}" aria-label="색 ${c}" aria-pressed="${c === e.color}"></button>`).join("")}</div></div>
+        <label class="f"><span>알림</span><select id="ev-alarm" name="alarm">${ALARM_OPTS.map(([v, l]) =>
+          `<option value="${v}" ${String(e.alarm == null ? "" : e.alarm) === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+          <small>하루 종일 일정은 오전 9시를 기준으로 알려요.</small></label>
+        <label class="f"><span>장소</span><input id="ev-place" name="place" type="text" maxlength="200" value="${esc(e.place || "")}"></label>
+        <label class="f"><span>메모</span><textarea id="ev-memo" name="memo" rows="3" maxlength="4000">${esc(e.memo || "")}</textarea></label>
+        ${sh.isNew && canG ? `<div class="f"><span>저장할 곳</span><div class="radios">
+          <label><input type="radio" name="target" value="local" id="ev-t-local" ${e.target !== "google" ? "checked" : ""}><span>이 앱</span></label>
+          <label><input type="radio" name="target" value="google" id="ev-t-google" ${e.target === "google" ? "checked" : ""}><span>구글 캘린더</span></label></div></div>` : ""}
+        ${e.g && e.recurring ? '<p class="hint">반복 일정이에요. 여기서 바꾸면 이 날짜의 일정만 바뀝니다.</p>' : ""}
+        ${e.g && e.link ? `<p><a class="link" href="${esc(e.link)}" target="_blank" rel="noopener">구글 캘린더에서 열기</a></p>` : ""}
+        ${sh.err ? `<p class="errmsg" role="alert">${esc(sh.err)}</p>` : ""}
+        <footer>${sh.isNew ? "" : sh.del
+          ? `<button type="button" class="btn danger" data-act="ev-del-yes" ${sh.busy ? "disabled" : ""}>${e.g ? "구글 캘린더에서도 삭제" : "정말 삭제"}</button>`
+          : '<button type="button" class="btn ghost danger" data-act="ev-del">삭제</button>'}
+          <span class="sp"></span><button type="button" class="btn ghost" data-act="sheet-close">취소</button>
+          <button type="submit" class="btn primary" ${sh.busy ? "disabled" : ""}>${sh.busy ? "저장 중…" : "저장"}</button></footer>
+      </form></div></div>`;
+  }
+  function sheetExport() {
+    const sh = S.sheet, b = ST.board;
+    const name = { phone: "휴대폰(세로)", desktop: "PC(가로)", square: "정사각" }[b.aspect];
+    return `<div class="sheet-back" data-act="sheet-back"><div class="sheet sm" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <header><h2 id="sheet-title">배경화면으로 저장</h2></header>
+      <p>지금 홈 화면을 PNG 이미지로 저장합니다. 비율은 <b>${name}</b>이에요. 다른 비율은 홈 화면 꾸미기에서 바꿀 수 있어요.</p>
+      <div class="sizes">${Board.SIZES[b.aspect].map(([w, h, l]) =>
+        `<button class="btn" data-act="export-go" data-w="${w}" data-h="${h}" ${sh.busy ? "disabled" : ""}>${l}<small>${w}×${h}</small></button>`).join("")}</div>
+      <p class="hint">날짜·오늘 일정 위젯은 저장하는 순간의 내용이 그대로 담겨요.</p>
+      ${sh.err ? `<p class="errmsg" role="alert">${esc(sh.err)}</p>` : ""}
+      ${sh.preview ? `<img class="preview" src="${sh.preview}" alt="저장할 배경화면 미리보기">${sh.manual ? '<p class="hint">저장 창이 뜨지 않으면 이미지를 길게 누르거나 마우스 오른쪽 버튼으로 저장해 주세요.</p>' : ""}` : ""}
+      <footer><span class="sp"></span><button class="btn ghost" data-act="sheet-close">닫기</button></footer></div></div>`;
+  }
+  function sheetDay() {
+    const date = S.sheet.date, hol = U.holiday(date);
+    return `<div class="sheet-back bottom" data-act="sheet-back"><div class="sheet day" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <header><h2 id="sheet-title">${U.fmtDate(date)}</h2>${hol ? `<span class="holtag">${esc(hol)}</span>` : ""}<span class="sp"></span><button class="x" data-act="sheet-close" aria-label="닫기">×</button></header>
+      ${dayBlocks(date)}${diaryBlock(date)}</div></div>`;
+  }
+  function sheetMenu() {
+    return `<div class="sheet-back bottom" data-act="sheet-back"><div class="sheet day" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <header><h2 id="sheet-title">메뉴</h2><span class="sp"></span><button class="x" data-act="sheet-close" aria-label="닫기">×</button></header>
+      <div class="mlist">
+        <button class="mrow" data-act="menu-today">오늘로 이동</button>
+        <div class="prow"><div><b>한 주의 시작</b></div>${seg("weekstart", [[0, "일요일"], [1, "월요일"]], ST.weekStart)}</div>
+        ${G.available() ? `<div class="prow"><div><b>구글 캘린더</b></div><div class="gbox">${gStatusHtml()}</div></div>` : ""}
+        <button class="mrow" data-act="tab" data-v="alarms">알람</button>
+        <button class="mrow" data-act="tab" data-v="prefs">설정</button>
+      </div></div></div>`;
+  }
+  const SHEETS = { event: sheetEvent, export: sheetExport, day: sheetDay, menu: sheetMenu };
+  const liveSheet = () => S.sheet && (S.sheet.type === "day" || S.sheet.type === "menu");
+  function renderSheet() {
+    const root = $("#sheet-root");
+    if (!S.sheet) { root.innerHTML = ""; return; }
+    root.innerHTML = SHEETS[S.sheet.type]();
+  }
+  function closeSheet() {
+    const sh = S.sheet;
+    if (sh && sh.preview) URL.revokeObjectURL(sh.preview);
+    S.sheet = sh && sh.type === "event" && sh.back && mobile() && S.tab === "calendar" ? { type: "day", date: sh.back } : null;
+    renderSheet();
+  }
+
+  function saveLocalEvent(e, orig) {
+    const rec = { id: e.id, title: e.title, date: e.date, endDate: e.endDate, allDay: !!e.allDay, start: e.start, end: e.end, color: col(e.color), alarm: e.alarm, place: e.place, memo: e.memo };
+    const mk = monthKey(e.date);
+    if (orig && monthKey(orig.date) !== mk) {
+      const om = mdata(monthKey(orig.date));
+      if (om) { delete om.events[e.id]; Store.saveMonth(monthKey(orig.date)); }
+    }
+    mdata(mk).events[e.id] = rec;
+    Store.saveMonth(mk);
+  }
+  async function submitEvent() {
+    const sh = S.sheet;
+    if (!sh || sh.busy) return;
+    readEventForm();
+    const e = sh.ev;
+    e.title = e.title.trim();
+    if (!e.title) { sh.err = "제목을 적어 주세요."; renderSheet(); $("#ev-title").focus(); return; }
+    if (!e.endDate || e.endDate < e.date) e.endDate = e.date;
+    if (!e.allDay && (!e.end || (e.endDate === e.date && e.end <= e.start))) e.end = U.addMinutes(e.start, 60);
+    if (!(await ensure([monthKey(e.date)]))) return;
+    const toGoogle = e.g || (sh.isNew && e.target === "google");
+    if (!toGoogle) {
+      saveLocalEvent(e, sh.isNew ? null : sh.orig);
+      afterEventSaved(e, "일정을 저장했어요.");
+      return;
+    }
+    sh.busy = true;
+    sh.err = null;
+    renderSheet();
+    try {
+      let gid = e.gid;
+      if (sh.isNew) gid = await G.create(e);
+      else await G.update(e, sh.orig);
+      S.gRange = "";
+      await loadG(true);
+      if (!gid) {
+        const hit = G.eventsOn(e.date).find((x) => x.title === e.title && x.allDay === !!e.allDay && (e.allDay || x.start === e.start));
+        gid = hit && hit.gid;
+      }
+      if (gid) setGmeta(e.date, gid, { color: col(e.color), alarm: e.alarm }, sh.isNew ? null : sh.orig.date);
+      afterEventSaved(e, sh.isNew ? "구글 캘린더에 저장했어요." : "구글 캘린더 일정을 고쳤어요.");
+    } catch (err) {
+      sh.busy = false;
+      sh.err = G.ambiguous(err) ? "구글 캘린더에 반영됐는지 확인하지 못했어요. 새로고침으로 확인한 뒤 다시 시도해 주세요." : G.message(err);
+      renderSheet();
+    }
+  }
+  function afterEventSaved(e, msg) {
+    if (S.sheet && S.sheet.back) S.sheet.back = e.date;
+    closeSheet();
+    if (S.tab === "calendar") { S.sel = e.date; S.ym = e.date.slice(0, 7); }
+    toast(msg);
+    load();
+  }
+  async function deleteEvent() {
+    const sh = S.sheet, e = sh.orig;
+    if (!e.g) {
+      const m = mdata(monthKey(e.date));
+      if (m) { delete m.events[e.id]; Store.saveMonth(monthKey(e.date)); }
+      closeSheet();
+      toast("일정을 지웠어요.");
+      dataChanged();
+      return;
+    }
+    readEventForm();
+    sh.busy = true;
+    sh.err = null;
+    renderSheet();
+    try {
+      await G.remove(e.gid);
+      const m = mdata(monthKey(e.date));
+      if (m && m.gmeta[e.gid]) { delete m.gmeta[e.gid]; Store.saveMonth(monthKey(e.date)); }
+      closeSheet();
+      toast("구글 캘린더에서 일정을 지웠어요.");
+      S.gRange = "";
+      dataChanged();
+      loadG(true);
+    } catch (err) {
+      sh.busy = false;
+      sh.err = G.ambiguous(err) ? "구글 캘린더에서 지워졌는지 확인하지 못했어요. 새로고침으로 확인해 주세요." : G.message(err);
+      renderSheet();
+    }
+  }
+  async function exportBoard(W, H) {
+    const sh = S.sheet;
+    sh.busy = true;
+    sh.err = null;
+    renderSheet();
+    try {
+      const refs = ST.board.widgets.filter((w) => w.type === "photo" && w.src).map((w) => w.src);
+      if (ST.board.bg.type === "photo" && ST.board.bg.photo) refs.push(ST.board.bg.photo);
+      await Promise.all(refs.map((r) => Img.whenLoaded(r)));
+      if (document.fonts && document.fonts.ready) await document.fonts.ready;
+      const cv = document.createElement("canvas");
+      cv.width = W;
+      cv.height = H;
+      Board.render(cv.getContext("2d"), W, H, ST.board, boardEnv(4.2));
+      const blob = await new Promise((r) => cv.toBlob(r, "image/png"));
+      if (!blob) throw new Error("blob");
+      if (sh.preview) URL.revokeObjectURL(sh.preview);
+      sh.preview = URL.createObjectURL(blob);
+      let dl = null;
+      try { dl = window.claude && window.claude.use ? await window.claude.use("downloads") : null; } catch (e) { dl = null; }
+      if (!dl) {
+        sh.manual = true;
+        if (STANDALONE) await saveBlob(blob, `sagyejeol-wallpaper-${U.today()}-${W}x${H}.png`);
+      } else {
+        try {
+          await dl.save({ filename: `사계절-배경화면-${U.today()}-${W}x${H}.png`, data: blob });
+          toast("배경화면 이미지를 저장했어요.");
+        } catch (e) {
+          if (e && e.code === "declined") { /* 저장을 취소함 */ }
+          else if (e && e.code === "rate_limited") sh.err = "저장 창이 이미 열려 있어요. 잠시 뒤 다시 눌러 주세요.";
+          else sh.manual = true;
+        }
+      }
+    } catch (e) {
+      sh.err = "이미지를 만들지 못했어요. 사진 위젯을 줄이고 다시 시도해 주세요.";
+    }
+    if (S.sheet === sh) { sh.busy = false; renderSheet(); }
+  }
+
+  /* ---------- 알람 엔진 ---------- */
+  let actx = null;
+  function unlockAudio() {
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      if (actx.state === "suspended") actx.resume().catch(() => {});
+    } catch (e) { actx = null; }
+  }
+  function chime(force) {
+    if (!actx || (!ST.sound && !force)) return;
+    try {
+      const t0 = actx.currentTime + 0.02;
+      [880, 1174.7, 1318.5, 1760].forEach((f, i) => {
+        const o = actx.createOscillator(), g = actx.createGain();
+        o.type = "sine";
+        o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, t0 + i * 0.17);
+        g.gain.exponentialRampToValueAtTime(0.22, t0 + i * 0.17 + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.17 + 0.5);
+        o.connect(g).connect(actx.destination);
+        o.start(t0 + i * 0.17);
+        o.stop(t0 + i * 0.17 + 0.55);
+      });
+    } catch (e) { /* 소리를 낼 수 없으면 화면 알림만 보여 준다 */ }
+  }
+  let lastCheck = Date.now(), lastDay = U.today(), ringTimer = 0;
+  async function alarmTick() {
+    const now = Date.now();
+    const from = Math.max(lastCheck, now - 10 * 60000);
+    lastCheck = now;
+    const t = U.today();
+    await ensure(Array.from(new Set([monthKey(addDays(t, -1)), monthKey(t), monthKey(addDays(t, 3))])), true);
+    if (t !== lastDay) { lastDay = t; dataChanged(); }
+    const due = collectTriggers(addDays(t, -1), 4).filter((x) => x.at.getTime() > from && x.at.getTime() <= now);
+    S.snooze = S.snooze.filter((x) => x.at.getTime() > now);
+    if (due.length) fire(due);
+    if (S.tab === "home" && !animated()) requestRender();
+  }
+  function fire(list) {
+    const keys = new Set(S.ringing.map((x) => x.key));
+    list.forEach((x) => { if (!keys.has(x.key)) S.ringing.push(x); });
+    let changed = false;
+    list.forEach((x) => {
+      if (!x.once) return;
+      const a = ST.alarms.find((q) => q.id === x.alarmId);
+      if (a && a.on) { a.on = false; changed = true; }
+    });
+    if (changed) Store.saveSettings();
+    if (S.tab === "alarms") render();
+    renderRing();
+    chime();
+    clearInterval(ringTimer);
+    let n = 0;
+    ringTimer = setInterval(() => { if (!S.ringing.length || ++n > 4) clearInterval(ringTimer); else chime(); }, 4000);
+    Desk.notify(list.map((x) => `${x.title} · ${x.sub}`).join("\n"));
+    try { document.title = "⏰ " + list[0].title; } catch (e) { /* 제목을 바꿀 수 없어도 알림은 뜬다 */ }
+  }
+  function renderRing() {
+    const root = $("#ring-root");
+    if (!S.ringing.length) { root.innerHTML = ""; document.title = "사계절 다이어리"; return; }
+    root.innerHTML = `<div class="sheet-back ring-back"><div class="ring" role="alertdialog" aria-modal="true" aria-labelledby="ring-t">
+      <canvas id="ring-mascot" width="220" height="220" aria-hidden="true"></canvas>
+      <p class="ring-k">알림</p>
+      ${S.ringing.map((x, i) => `<${i ? "p" : "h2"} class="ring-t" ${i ? "" : 'id="ring-t"'}>${esc(x.title)}</${i ? "p" : "h2"}><p class="ring-s">${esc(x.sub)}</p>`).join("")}
+      <div class="btnrow center"><button class="btn" data-act="ring-snooze">5분 뒤 다시</button><button class="btn primary" data-act="ring-ok" id="ring-ok">확인</button></div></div></div>`;
+    const cv = $("#ring-mascot");
+    Scene.drawMascot(cv.getContext("2d"), 110, 108, 200, season());
+    $("#ring-ok").focus();
+  }
+
+  /* ---------- 데스크톱 앱(설치했을 때만) ---------- */
+  const Desk = {
+    api: null, install: null, perm: {},
+    async init() {
+      try { this.api = window.claude && window.claude.use ? await window.claude.use("desktop") : null; } catch (e) { this.api = null; }
+      if (!this.api) return;
+      try { this.install = this.api.install ? await this.api.install.state() : null; } catch (e) { this.install = null; }
+      if (this.api.app && this.api.app.dock) this.api.app.dock.setIcon(appIcon()).catch(() => {});
+      await this.refresh();
+      if (ST.tray && this.perm["menu-bar"] === "granted") this.tray(true);
+      if (S.tab === "prefs" || S.tab === "alarms") render();
+    },
+    async refresh() {
+      try { this.perm = this.api.permissions ? await this.api.permissions.state() : {}; } catch (e) { this.perm = {}; }
+    },
+    notify(body) {
+      if (!this.api || !this.api.notification || this.perm.notifications !== "granted") return;
+      this.api.notification.show({ body: String(body).slice(0, 300) }).catch(() => {});
+    },
+    async tray(on) {
+      if (!this.api || !this.api.tray) return false;
+      try {
+        if (!on) { await this.api.tray.remove(); return true; }
+        await this.api.tray.set({
+          icon: trayIcon(), toolTip: "사계절 다이어리",
+          menu: [{ label: "사계절 다이어리 열기", click: () => { this.api.window.show().catch(() => {}); } }]
+        });
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+  };
+  function appIcon() {
+    const cv = document.createElement("canvas");
+    cv.width = cv.height = 256;
+    const c = cv.getContext("2d");
+    const s = season();
+    const g = c.createLinearGradient(0, 0, 0, 256);
+    g.addColorStop(0, Scene.PAL[s].sky[0]);
+    g.addColorStop(1, Scene.PAL[s].sky[1]);
+    c.beginPath();
+    c.moveTo(56, 0); c.arcTo(256, 0, 256, 256, 56); c.arcTo(256, 256, 0, 256, 56); c.arcTo(0, 256, 0, 0, 56); c.arcTo(0, 0, 256, 0, 56);
+    c.closePath();
+    c.fillStyle = g;
+    c.fill();
+    Scene.drawMascot(c, 128, 132, 210, s);
+    return cv.toDataURL("image/png");
+  }
+  function trayIcon() {
+    const cv = document.createElement("canvas");
+    cv.width = cv.height = 36;
+    const c = cv.getContext("2d");
+    c.strokeStyle = "#000";
+    c.fillStyle = "#000";
+    c.lineWidth = 3;
+    c.strokeRect(6, 8, 24, 22);
+    c.fillRect(6, 8, 24, 7);
+    c.fillRect(11, 4, 3, 7);
+    c.fillRect(22, 4, 3, 7);
+    c.fillRect(12, 20, 4, 4);
+    c.fillRect(20, 20, 4, 4);
+    return cv.toDataURL("image/png");
+  }
+
+  /* ---------- 화면 전환과 렌더 ---------- */
+  const VIEWS = { home: viewHome, calendar: viewCalendar, diary: viewDiary, alarms: viewAlarms, prefs: viewPrefs };
+  function applySeason() {
+    document.documentElement.dataset.season = season();
+  }
+  function navHtml() {
+    return TABS.map(([k, l]) => `<button class="nav-b ${k === S.tab ? "on" : ""} ${k === "alarms" || k === "prefs" ? "more" : ""}" data-act="tab" data-v="${k}" aria-label="${l}" aria-current="${k === S.tab ? "page" : "false"}">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICONS[k]}</svg><span>${l}</span></button>`).join("");
+  }
+  function saveChip(s) {
+    const el = $("#save-chip");
+    if (!el) return;
+    const local = Store.backend !== "db";
+    el.className = "chipstat " + s;
+    el.textContent = s === "saving" ? "저장 중…" : s === "error" ? "저장 실패" : local ? "이 기기에 저장됨" : "저장됨";
+    el.title = s === "error" ? "저장하지 못했어요. 내용을 한 번 더 고치면 다시 저장을 시도합니다." : "";
+    if (s === "error" && S.lastStatus !== "error") toast("저장하지 못했어요. 인터넷 연결을 확인하고 내용을 한 번 더 고쳐 주세요.", 5000);
+    S.lastStatus = s;
+    const ds = $("#diary-saved");
+    if (ds) ds.textContent = s === "saving" ? "저장 중…" : s === "error" ? "저장하지 못했어요" : "저장됨";
+  }
+  function keepSnap() {
+    const a = document.activeElement;
+    return $$("[data-keep]").filter((el) => el.id).map((el) => ({
+      id: el.id, value: el.value, focus: el === a, s: el === a ? el.selectionStart : null, e: el === a ? el.selectionEnd : null
+    }));
+  }
+  function keepRestore(list) {
+    list.forEach((k) => {
+      const el = document.getElementById(k.id);
+      if (!el) return;
+      el.value = k.value;
+      if (k.focus) {
+        el.focus();
+        try { el.setSelectionRange(k.s, k.e); } catch (e) { /* 선택 범위를 지원하지 않는 입력 */ }
+      }
+    });
+  }
+  function render() {
+    if (!ST) return;
+    applySeason();
+    $("#nav-items").innerHTML = navHtml();
+    const view = $("#view");
+    const keep = S.keepSkip ? [] : keepSnap();
+    S.keepSkip = false;
+    if (S.tab === "home" && $("#board", view)) {
+      $(".home", view).classList.toggle("is-edit", S.edit);
+      $("#board-tools").innerHTML = boardTools();
+      $("#side").innerHTML = S.edit ? editPanel() : todayPanel();
+      $("#mhead-t").textContent = todayTitle();
+    } else {
+      const top = S.shown === S.tab ? view.scrollTop : 0;
+      view.innerHTML = VIEWS[S.tab]();
+      if (S.tab === "home") fitBoard();
+      view.scrollTop = top;
+      S.shown = S.tab;
+    }
+    if (liveSheet()) renderSheet();
+    keepRestore(keep);
+    if (S.tab === "home") requestRender();
+  }
+  async function load() {
+    const t = U.today();
+    const keys = new Set([monthKey(addDays(t, -1)), monthKey(t), monthKey(addDays(t, 9)), shiftMonth(monthKey(t), -1)]);
+    if (S.tab === "calendar") [shiftMonth(S.ym, -1), S.ym, shiftMonth(S.ym, 1), monthKey(S.sel)].forEach((k) => keys.add(k));
+    if (S.tab === "diary") {
+      const ws = U.weekStartOf(S.diaryDate, ST.weekStart);
+      [monthKey(S.diaryDate), monthKey(ws), monthKey(addDays(ws, 6))].forEach((k) => keys.add(k));
+    }
+    await ensure(Array.from(keys));
+    dataVer++;
+    render();
+    if (S.tab !== "diary" && S.tab !== "prefs") loadG(false);
+  }
+  function go(tab, fresh) {
+    if (S.tab !== tab || fresh) S.keepSkip = true;
+    S.tab = tab;
+    if (tab !== "home") { S.edit = false; S.selW = null; }
+    if (liveSheet()) { S.sheet = null; renderSheet(); }
+    if (location.hash.slice(1) !== tab) { try { location.hash = tab; } catch (e) { /* 주소를 바꿀 수 없어도 화면은 바뀐다 */ } }
+    load();
+  }
+
+  /* ---------- 동작 ---------- */
+  const SEG = {
+    quick(v) { S.quickType = v; render(); const q = $("#quick-input"); if (q) q.focus(); },
+    weekstart(v) { ST.weekStart = Number(v) ? 1 : 0; Store.saveSettings(); S.gRange = ""; load(); },
+    season(v) { ST.season = v; Store.saveSettings(); render(); },
+    gdefault(v) { ST.gcalDefault = v === "1"; Store.saveSettings(); render(); },
+    aspect(v) {
+      ST.board.aspect = v;
+      Store.saveSettings();
+      render();
+      fitBoard();
+    },
+    bgtype(v) { ST.board.bg.type = v; Store.saveSettings(); render(); },
+    bgseason(v) { ST.board.bg.season = v; Store.saveSettings(); render(); },
+    "w-shape"(v) { const w = selW(); if (w) { w.shape = v; Store.saveSettings(); render(); } },
+    "w-tone"(v) { const w = selW(); if (w) { w.tone = v; Store.saveSettings(); render(); } },
+    "alarm-mode"(v) { S.alarmMode = v; render(); }
+  };
+  const selW = () => ST.board.widgets.find((x) => x.id === S.selW) || null;
+
+  const ACT = {
+    tab(el) { go(el.dataset.v); },
+    seg(el) { const f = SEG[el.dataset.name]; if (f) f(el.dataset.v); },
+    pick(el) {
+      S.sel = el.dataset.date;
+      if (mobile()) S.sheet = { type: "day", date: S.sel };
+      if (S.sel.slice(0, 7) !== S.ym) { S.ym = S.sel.slice(0, 7); renderSheet(); load(); } else render();
+    },
+    "menu-open"() { S.sheet = { type: "menu" }; renderSheet(); },
+    "menu-today"() { S.ym = U.today().slice(0, 7); S.sel = U.today(); go("calendar", true); },
+    month(el) { S.ym = shiftMonth(S.ym, Number(el.dataset.v)); S.sel = S.ym === U.today().slice(0, 7) ? U.today() : S.ym + "-01"; load(); },
+    "month-today"() { S.ym = U.today().slice(0, 7); S.sel = U.today(); load(); },
+    "ev-new"(el) { openEvent(newEvent(el.dataset.date), true); },
+    "ev-open"(el) {
+      const e = eventsOn(el.dataset.date).find((x) => x.id === el.dataset.id);
+      if (e) openEvent(e, false);
+    },
+    "ev-color"(el) { readEventForm(); S.sheet.ev.color = el.dataset.v; renderSheet(); },
+    "ev-del"() { readEventForm(); S.sheet.del = true; renderSheet(); },
+    "ev-del-yes"() { deleteEvent(); },
+    "sheet-close"() { closeSheet(); },
+    "sheet-back"(el, e) { if (e.target === el && !(S.sheet && S.sheet.busy)) closeSheet(); },
+    "todo-del"(el) {
+      const m = mdata(monthKey(el.dataset.date));
+      if (m) { delete m.todos[el.dataset.id]; Store.saveMonth(monthKey(el.dataset.date)); dataChanged(); }
+    },
+    "diary-go"(el) { S.diaryDate = el.dataset.date; go("diary", true); },
+    "diary-week"(el) { S.diaryDate = addDays(S.diaryDate, Number(el.dataset.v)); go("diary", true); },
+    "diary-mood"(el) { const cur = diaryOn(S.diaryDate) || {}; setDiary(S.diaryDate, { mood: cur.mood === el.dataset.v ? "" : el.dataset.v }); render(); },
+    "diary-weather"(el) { const cur = diaryOn(S.diaryDate) || {}; setDiary(S.diaryDate, { weather: cur.weather === el.dataset.v ? "" : el.dataset.v }); render(); },
+    "diary-photo-del"() {
+      const cur = diaryOn(S.diaryDate);
+      if (cur && cur.photo) { Img.remove(cur.photo); setDiary(S.diaryDate, { photo: "" }); render(); }
+    },
+    "alarm-del"(el) { ST.alarms = ST.alarms.filter((a) => a.id !== el.dataset.id); Store.settings.alarms = ST.alarms; Store.saveSettings(); render(); },
+    "g-connect"() { ST.gcal = true; Store.saveSettings(); S.gRange = ""; render(); loadG(true); },
+    "g-refresh"() { S.gRange = ""; loadG(true); },
+    "g-off"() { ST.gcal = false; ST.gcalDefault = false; S.gErr = null; Store.saveSettings(); dataChanged(); },
+    "edit-start"() { S.edit = true; S.selW = null; S.confirmReset = false; render(); },
+    "edit-done"() { S.edit = false; S.selW = null; S.confirmReset = false; render(); },
+    "export-open"() { S.sheet = { type: "export", busy: false, err: null, preview: null, manual: false }; renderSheet(); },
+    "export-go"(el) { exportBoard(Number(el.dataset.w), Number(el.dataset.h)); },
+    "bg-swatch"(el) { ST.board.bg.color = el.dataset.v; Store.saveSettings(); render(); },
+    "add-w"(el) {
+      if (ST.board.widgets.length >= 14) { toast("위젯은 14개까지 올릴 수 있어요."); return; }
+      const type = el.dataset.t;
+      const wd = { id: U.uid(), type, x: 0.5, y: 0.5, w: WSIZE[type], rot: 0 };
+      if (type === "text") { wd.text = "오늘도 한 걸음"; wd.tone = "card"; }
+      ST.board.widgets.push(wd);
+      S.selW = wd.id;
+      Store.saveSettings();
+      render();
+    },
+    "w-front"() {
+      const w = selW();
+      if (!w) return;
+      ST.board.widgets = ST.board.widgets.filter((x) => x !== w).concat([w]);
+      Store.saveSettings();
+      requestRender();
+    },
+    "w-del"() { if (S.selW) removeWidget(S.selW); },
+    "board-reset"() {
+      if (!S.confirmReset) { S.confirmReset = true; render(); return; }
+      ST.board.widgets.forEach((w) => { if (w.type === "photo" && w.src) Img.remove(w.src); });
+      const keep = ST.board.bg;
+      ST.board = Board.defaults(ST.board.aspect, season());
+      ST.board.bg = keep;
+      S.selW = null;
+      S.confirmReset = false;
+      Store.saveSettings();
+      render();
+    },
+    "ring-ok"() { S.ringing = []; clearInterval(ringTimer); renderRing(); },
+    "ring-snooze"() {
+      const at = new Date(Date.now() + 5 * 60000);
+      S.ringing.forEach((x) => S.snooze.push({ at, title: x.title, sub: "다시 알림", key: "s:" + x.key + ":" + at.getTime() }));
+      S.ringing = [];
+      clearInterval(ringTimer);
+      renderRing();
+      toast("5분 뒤에 다시 알려 드릴게요.");
+    },
+    "sound-test"() { unlockAudio(); chime(true); },
+    async "pwa-install"() {
+      if (!installEvt) return;
+      try { installEvt.prompt(); await installEvt.userChoice; } catch (e) { /* 설치 창을 닫음 */ }
+      installEvt = null;
+      render();
+    },
+    "restore-no"() { S.restore = null; render(); },
+    "restore-yes"() {
+      if (!S.restore) return;
+      Store.importAll(S.restore.data);
+      S.restore = null;
+      ST = Store.settings;
+      if (!ST.board || !Array.isArray(ST.board.widgets) || !ST.board.bg) ST.board = Board.defaults(mobile() ? "phone" : "desktop", season());
+      toast("백업 내용을 불러왔어요.");
+      load();
+    },
+    async "desk-notif"() {
+      if (!Desk.api || !Desk.api.permissions) return;
+      try {
+        if (Desk.perm.notifications === "denied") await Desk.api.permissions.manage();
+        else await Desk.api.permissions.request(["notifications"]);
+      } catch (e) { toast("권한 창을 열지 못했어요. 앱 창이 보이는 상태에서 다시 눌러 주세요."); }
+      await Desk.refresh();
+      render();
+    },
+    async "desk-install"() {
+      try {
+        const r = await Desk.api.install.request();
+        if (r === "failed" || r === "unavailable") toast("지금은 설치할 수 없어요. Claude 데스크톱 앱에서 다시 시도해 주세요.");
+      } catch (e) { toast("설치 창을 열지 못했어요."); }
+    },
+    async backup() {
+      let dl = null;
+      try { dl = window.claude && window.claude.use ? await window.claude.use("downloads") : null; } catch (e) { dl = null; }
+      if (!dl && STANDALONE) {
+        try {
+          const data = await Store.exportAll();
+          const ok = await saveBlob(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), `sagyejeol-backup-${U.today()}.json`);
+          if (!ok) toast("백업 파일을 저장하지 못했어요.");
+        } catch (e) { toast("백업 파일을 만들지 못했어요. 잠시 뒤 다시 시도해 주세요."); }
+        return;
+      }
+      if (!dl) { toast("이 화면에서는 파일을 받을 수 없어요. Claude에서 열어 다시 시도해 주세요."); return; }
+      try {
+        const data = await Store.exportAll();
+        await dl.save({ filename: `사계절-다이어리-백업-${U.today()}.json`, data: JSON.stringify(data, null, 2) });
+        toast("백업 파일을 저장했어요.");
+      } catch (e) {
+        if (!(e && e.code === "declined")) toast("백업 파일을 만들지 못했어요. 잠시 뒤 다시 시도해 주세요.");
+      }
+    }
+  };
+
+  const ON = {
+    "todo-toggle"(el) {
+      const m = mdata(monthKey(el.dataset.date));
+      const t = m && m.todos[el.dataset.id];
+      if (t) { t.done = el.checked; Store.saveMonth(monthKey(el.dataset.date)); dataChanged(); }
+    },
+    "ev-allday"(el) { $("#ev-form").classList.toggle("allday", el.checked); },
+    "diary-input"(el) { setDiary(S.diaryDate, { text: el.value }); },
+    "diary-jump"(el) { if (el.value) { S.diaryDate = el.value; go("diary", true); } },
+    async "diary-photo"(el) {
+      const date = S.diaryDate;
+      const r = await pickImage(el);
+      if (r) { setDiary(date, { photo: r.ref }); render(); }
+    },
+    "alarm-toggle"(el) {
+      const a = ST.alarms.find((x) => x.id === el.dataset.id);
+      if (!a) return;
+      a.on = el.checked;
+      if (a.on && a.repeat === "once" && `${a.date}T${a.time}` <= `${U.today()}T${U.hm(new Date())}`) a.date = nextOnceDate(a.time);
+      Store.saveSettings();
+      render();
+    },
+    sound(el) { ST.sound = el.checked; Store.saveSettings(); },
+    async restore(el) {
+      const file = el.files && el.files[0];
+      el.value = "";
+      if (!file) return;
+      try {
+        const data = JSON.parse(await file.text());
+        if (!data || typeof data !== "object" || typeof data.months !== "object" || typeof data.settings !== "object") throw new Error("shape");
+        const n = Object.keys(data.months).length;
+        S.restore = { data, label: `${String(data.exportedAt || "").slice(0, 10)} 백업, ${n}개 달의 기록.` };
+        render();
+      } catch (e) {
+        toast("사계절 다이어리 백업 파일이 아니에요. 설정에서 받은 .json 파일을 골라 주세요.", 5000);
+      }
+    },
+    async tray(el) {
+      const ok = await Desk.tray(el.checked);
+      await Desk.refresh();
+      ST.tray = el.checked && ok;
+      Store.saveSettings();
+      if (el.checked && !ok) toast("메뉴 막대에 올리지 못했어요. 앱 권한에서 메뉴 막대 사용을 허용해 주세요.");
+      render();
+    },
+    "bg-color"(el) { ST.board.bg.color = el.value; requestRender(); },
+    "bg-dim"(el) { ST.board.bg.dim = Number(el.value); requestRender(); },
+    async "bg-photo"(el) {
+      const r = await pickImage(el);
+      if (!r) return;
+      if (ST.board.bg.photo) Img.remove(ST.board.bg.photo);
+      ST.board.bg.photo = r.ref;
+      Store.saveSettings();
+      render();
+    },
+    async "add-photo"(el) {
+      if (ST.board.widgets.length >= 14) { el.value = ""; toast("위젯은 14개까지 올릴 수 있어요."); return; }
+      const r = await pickImage(el);
+      if (!r) return;
+      const wd = { id: U.uid(), type: "photo", x: 0.5, y: 0.5, w: WSIZE.photo, rot: -3, src: r.ref, ar: r.ar, shape: "card" };
+      ST.board.widgets.push(wd);
+      S.selW = wd.id;
+      S.edit = true;
+      Store.saveSettings();
+      render();
+    },
+    "w-size"(el) { const w = selW(); if (w) { w.w = Number(el.value) / 100; requestRender(); } },
+    "w-rot"(el) { const w = selW(); if (w) { w.rot = Number(el.value); requestRender(); } },
+    "w-text"(el) { const w = selW(); if (w) { w.text = el.value; requestRender(); } }
+  };
+  const SAVE_ON_CHANGE = new Set(["bg-color", "bg-dim", "w-size", "w-rot", "w-text"]);
+
+  const FORMS = {
+    async quick(form) {
+      const date = form.dataset.date;
+      const input = form.elements.q;
+      const text = input.value.trim();
+      if (!text) { input.focus(); return; }
+      if (!(await ensure([monthKey(date)]))) return;
+      input.value = "";
+      if (S.quickType === "todo") {
+        const id = U.uid();
+        mdata(monthKey(date)).todos[id] = { id, title: text, date, done: false };
+        Store.saveMonth(monthKey(date));
+        dataChanged();
+      } else {
+        const q = U.parseQuick(text);
+        const ev = newEvent(date, q.time ? { title: q.title, allDay: false, start: q.time, end: U.addMinutes(q.time, 60) } : { title: q.title });
+        if (ev.target === "google") {
+          try {
+            await G.create(ev);
+            S.gRange = "";
+            toast("구글 캘린더에 저장했어요.");
+            await loadG(true);
+          } catch (err) {
+            toast(G.ambiguous(err) ? "구글 캘린더에 반영됐는지 확인하지 못했어요. 새로고침으로 확인해 주세요." : G.message(err), 5000);
+          }
+        } else {
+          saveLocalEvent(ev, null);
+          dataChanged();
+        }
+      }
+      const q2 = $("#quick-input");
+      if (q2) q2.focus();
+    },
+    event() { submitEvent(); },
+    alarm(form) {
+      const time = form.elements.time.value;
+      if (!time) { toast("알람 시간을 정해 주세요."); return; }
+      const a = { id: U.uid(), time, label: form.elements.label.value.trim(), repeat: S.alarmMode, on: true };
+      if (a.repeat === "once") {
+        a.date = (form.elements.date && form.elements.date.value) || nextOnceDate(time);
+        if (`${a.date}T${time}` <= `${U.today()}T${U.hm(new Date())}`) { toast("이미 지난 시간이에요. 날짜나 시간을 다시 골라 주세요."); return; }
+      }
+      if (a.repeat === "custom") {
+        a.days = $$('input[name="day"]:checked', form).map((x) => Number(x.value));
+        if (!a.days.length) { toast("알람이 울릴 요일을 골라 주세요."); return; }
+      }
+      ST.alarms.push(a);
+      Store.saveSettings();
+      S.keepSkip = true;
+      render();
+      toast(`${U.fmtTime(time)} 알람을 추가했어요.`);
+    }
+  };
+
+  function bind() {
+    document.addEventListener("click", (e) => {
+      const el = e.target.closest("[data-act]");
+      if (!el || el.disabled) return;
+      const f = ACT[el.dataset.act];
+      if (f) f(el, e);
+    });
+    document.addEventListener("submit", (e) => {
+      const form = e.target.closest("[data-form]");
+      if (!form) return;
+      e.preventDefault();
+      const f = FORMS[form.dataset.form];
+      if (f) f(form);
+    });
+    const onInput = (e) => {
+      const el = e.target;
+      if (!el.dataset || !el.dataset.on) return;
+      const name = el.dataset.on;
+      const live = el.type === "range" || el.type === "color" || el.tagName === "TEXTAREA";
+      if (e.type === "input" && !live) return;
+      if (e.type === "change" && live) { if (SAVE_ON_CHANGE.has(name)) Store.saveSettings(); return; }
+      const f = ON[name];
+      if (f) f(el, e);
+    };
+    document.addEventListener("input", onInput);
+    document.addEventListener("change", onInput);
+    document.addEventListener("pointerdown", (e) => {
+      unlockAudio();
+      if (e.target.closest("#handles")) onHandleDown(e);
+    });
+    document.addEventListener("keydown", (e) => {
+      unlockAudio();
+      if (e.key === "Escape") {
+        if (S.ringing.length) ACT["ring-ok"]();
+        else if (S.sheet && !S.sheet.busy) closeSheet();
+        return;
+      }
+      const h = e.target.closest && e.target.closest(".h");
+      if (!h || !S.edit) return;
+      const wd = ST.board.widgets.find((x) => x.id === h.dataset.id);
+      if (!wd) return;
+      const step = e.shiftKey ? 0.05 : 0.01;
+      const mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+      if (mv) {
+        e.preventDefault();
+        selectWidget(wd.id);
+        wd.x = clamp(wd.x + mv[0], 0, 1);
+        wd.y = clamp(wd.y + mv[1], 0, 1);
+        Store.saveSettings();
+        requestRender();
+      } else if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        selectWidget(wd.id);
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        removeWidget(wd.id);
+      }
+    });
+    let rz = 0;
+    window.addEventListener("resize", () => {
+      cancelAnimationFrame(rz);
+      rz = requestAnimationFrame(() => { if (S.tab === "home") fitBoard(); });
+    });
+    const onMq = () => {
+      if (!ST) return;
+      if (liveSheet()) { S.sheet = null; renderSheet(); }
+      $("#view").innerHTML = "";
+      render();
+    };
+    if (MQ.addEventListener) MQ.addEventListener("change", onMq);
+    let sw = null;
+    document.addEventListener("touchstart", (e) => {
+      sw = mobile() && S.tab === "calendar" && !S.sheet && e.target.closest(".grid") ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+    }, { passive: true });
+    document.addEventListener("touchend", (e) => {
+      if (!sw) return;
+      const t = e.changedTouches[0], dx = t.clientX - sw.x, dy = t.clientY - sw.y;
+      sw = null;
+      if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.5) ACT.month({ dataset: { v: dx < 0 ? "1" : "-1" } });
+    }, { passive: true });
+    window.addEventListener("hashchange", () => {
+      const h = location.hash.slice(1);
+      if (TABS.some((t) => t[0] === h) && h !== S.tab) go(h);
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) return;
+      alarmTick();
+      requestRender();
+      if (ST.gcal && Date.now() - S.gAt > 120000) loadG(false);
+    });
+  }
+
+  async function boot() {
+    Store.onStatus = saveChip;
+    Img.init();
+    await Promise.all([Store.init(), Img.localReady()]);
+    ST = Store.settings;
+    const b = ST.board;
+    const valid = b && Array.isArray(b.widgets) && b.bg;
+    /* 사진을 넣지 않은 첫 버전 홈 화면은 단순한 기본 틀로 바꾼다 */
+    const plainV1 = valid && b.v !== 2 && !b.bg.photo && !b.widgets.some((w) => w.type === "photo");
+    if (!valid || plainV1) ST.board = Board.defaults(mobile() ? "phone" : "desktop", season());
+    else b.v = 2;
+    const h = location.hash.slice(1);
+    if (TABS.some((t) => t[0] === h)) S.tab = h;
+    else if (mobile()) S.tab = "calendar";
+    bind();
+    document.body.classList.remove("booting");
+    saveChip(Store.status);
+    await load();
+    if (document.fonts) {
+      if (document.fonts.ready) document.fonts.ready.then(requestRender);
+      if (document.fonts.addEventListener) document.fonts.addEventListener("loadingdone", requestRender);
+    }
+    setInterval(alarmTick, 15000);
+    if (STANDALONE) {
+      window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvt = e; if (S.tab === "prefs") render(); });
+      if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => {});
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    }
+    G.init().then((ok) => { if (ok) { render(); loadG(false); } });
+    Desk.init();
+  }
+  boot();
+})();

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ko" data-season="autumn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f7f4ed">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="사계절">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<title>사계절 다이어리</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Jua&amp;family=Noto+Sans+KR:wght@400;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["notifications", "menu-bar"]}</script>
+</head>
+<body class="booting">
+<div class="splash" aria-live="polite"><b>사계절 다이어리</b><span>달력을 펼치는 중이에요…</span></div>
+<div class="app" id="app">
+  <nav class="rail" aria-label="화면 이동">
+    <div class="brand">사계절<br>다이어리</div>
+    <div id="nav-items"></div>
+    <div class="chipstat" id="save-chip" role="status"></div>
+  </nav>
+  <main id="view"></main>
+  <button class="ibtn" id="more-btn" data-act="menu-open" aria-label="메뉴 열기">⋯</button>
+</div>
+<div id="sheet-root"></div>
+<div id="ring-root"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="js/util.js"></script>
+<script src="js/store.js"></script>
+<script src="js/scene.js"></script>
+<script src="js/gcal.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
