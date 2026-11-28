@@ -36,7 +36,7 @@
   /* Claude 밖(깃허브 페이지, 홈 화면 앱)에서 열렸는지 */
   const STANDALONE = !(window.claude && typeof window.claude.use === "function");
   const installed = () => window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
-  const VERSION = "ver1 (1.0.0)";
+  const VERSION = "ver1.1 (1.1.0)";
   let installEvt = null;
   /** Claude 밖에서 파일 저장: 휴대폰은 공유 시트, 그 밖에는 내려받기 */
   async function saveBlob(blob, filename) {
@@ -147,7 +147,7 @@
     return [addDays(t, -1), addDays(t, 9)];
   }
   async function loadG(force) {
-    if (!ST.gcal || !G.available()) return;
+    if (!ST.gcal || !G.available() || !G.ready()) return;
     const [a, b] = gRange();
     const key = a + "~" + b;
     if (!force && key === S.gRange && Date.now() - S.gAt < 60000 && !S.gErr) return;
@@ -168,7 +168,7 @@
   }
   function gStatusHtml() {
     if (!G.available()) return "";
-    if (!ST.gcal) return `<button class="btn sm" data-act="g-connect">구글 캘린더 연결</button>`;
+    if (!ST.gcal || !G.ready()) return `<button class="btn sm" data-act="g-connect">${ST.gcal && G.isRest() ? "구글 다시 연결" : "구글 캘린더 연결"}</button>`;
     if (S.gBusy) return `<span class="gstat">구글 일정 불러오는 중…</span>`;
     if (S.gErr) return `<span class="gstat err">${esc(S.gErr)}</span><button class="btn sm" data-act="g-refresh">다시 시도</button>`;
     const at = S.gAt ? `${U.fmtTime(U.hm(new Date(S.gAt)))} 동기화` : "연결됨";
@@ -216,7 +216,8 @@
       ${evs.length ? `<ul class="list">${evs.map((e) => evRow(e)).join("")}</ul>` : '<p class="empty">일정이 없어요.</p>'}</div>
       <div class="blk"><div class="blk-h"><h3>할 일</h3>${tds.length ? `<span class="count">${done}/${tds.length}</span>` : ""}</div>
       ${tds.length ? `<ul class="list">${tds.map(todoRow).join("")}</ul>` : '<p class="empty">할 일이 없어요.</p>'}</div>
-      ${quickAdd(date)}`;
+      ${quickAdd(date)}
+      ${AI.usable ? `<div class="btnrow"><button class="btn sm ghost" data-act="ai-open" data-date="${date}">AI로 여러 일정 한 번에 입력</button></div>` : ""}`;
   }
 
   /* ---------- 홈 ---------- */
@@ -538,6 +539,9 @@
           <textarea id="diary-text" data-keep data-on="diary-input" rows="9" maxlength="20000" aria-label="일기 내용" placeholder="오늘 하루는 어땠나요?">${esc(e.text || "")}</textarea>
           ${e.photo ? `<figure class="dphoto"><img src="${esc(Img.url(e.photo))}" alt="일기 사진"><button class="btn sm ghost danger" data-act="diary-photo-del">사진 지우기</button></figure>`
             : '<label class="btn sm filebtn"><input id="diary-photo" type="file" accept="image/*" data-on="diary-photo">사진 추가</label>'}
+          ${AI.usable ? `<div class="aibox"><div class="btnrow">
+            <button class="btn sm" data-act="ai-diary" data-v="draft" ${S.aiDiary && S.aiDiary.busy ? "disabled" : ""}>AI 초안 쓰기</button>
+            <button class="btn sm" data-act="ai-diary" data-v="week" ${S.aiDiary && S.aiDiary.busy ? "disabled" : ""}>이번 주 요약</button></div>${aiDiaryHtml()}</div>` : ""}
         </article>
       </section>
       <aside class="side"><div class="panel"><h2 class="ptitle">${parse(date).getMonth() + 1}월에 쓴 일기 <span class="count">${keys.length}</span></h2>
@@ -548,6 +552,16 @@
             <span>${esc((x.text || (x.photo ? "사진 한 장" : "")).slice(0, 80))}</span></button></li>`;
         }).join("")}</ul>` : '<p class="empty">이번 달 첫 일기를 남겨 보세요.</p>'}
       </div></aside></div>`;
+  }
+
+  function aiDiaryHtml() {
+    const a = S.aiDiary;
+    if (!a) return "";
+    if (a.busy) return '<p class="hint">AI가 쓰는 중이에요…</p>';
+    if (a.needKey) return '<p class="hint">이 기능은 Gemini API 키를 넣어야 쓸 수 있어요.</p><div class="btnrow"><button class="btn sm primary" data-act="tab" data-v="prefs">설정에서 키 넣기</button></div>';
+    if (a.err) return `<p class="errmsg" role="alert">${esc(a.err)}</p>`;
+    return `<div class="aiout"><h3>${a.kind === "draft" ? "AI 초안" : "이번 주 요약"}</h3><p>${esc(a.text)}</p>
+      <div class="btnrow">${a.kind === "draft" ? '<button class="btn sm primary" data-act="ai-diary-insert">일기에 넣기</button>' : ""}<button class="btn sm ghost" data-act="ai-diary-close">닫기</button></div></div>`;
   }
 
   /* ---------- 알람 ---------- */
@@ -631,6 +645,40 @@
     if (st === "unavailable") return "";
     return `<div class="btnrow"><button class="btn sm" data-act="desk-notif">${st === "denied" ? "데스크톱 알림 권한 열기" : "데스크톱 알림 켜기"}</button></div>`;
   }
+  function googlePrefs() {
+    if (!G.available()) return '<section class="card"><h2>구글 캘린더</h2><p class="hint">이 화면에서는 구글 캘린더 연동을 쓸 수 없어요. Claude에서 이 앱을 열고, 구글 캘린더 커넥터가 연결되어 있는지 확인해 주세요.</p></section>';
+    return `<section class="card"><h2>구글 캘린더</h2>
+      <div class="prow"><div><b>양방향 연동</b><span>구글 일정을 불러오고, 여기서 만든 일정을 구글 캘린더에 저장합니다.</span></div><div class="gbox">${gStatusHtml()}</div></div>
+      ${G.isRest() ? `<form class="keyform" data-form="gclient"><label class="f"><span>구글 OAuth 클라이언트 ID</span>
+          <input id="key-gclient" data-keep name="gclient" type="text" autocomplete="off" spellcheck="false" value="${esc(G.clientId())}" placeholder="….apps.googleusercontent.com"></label>
+          <button class="btn sm" type="submit">저장</button></form>
+        <details class="guide"><summary>클라이언트 ID 발급 방법</summary><ol>
+          <li>Google Cloud Console(console.cloud.google.com)에서 프로젝트를 만듭니다.</li>
+          <li>API 라이브러리에서 Google Calendar API를 사용 설정합니다.</li>
+          <li>OAuth 동의 화면을 만들고, 테스트 사용자에 내 구글 계정을 추가합니다.</li>
+          <li>사용자 인증 정보에서 웹 애플리케이션 유형의 OAuth 클라이언트 ID를 만듭니다.</li>
+          <li>승인된 리디렉션 URI에 이 주소를 그대로 넣습니다.<br><code>${esc(G.redirectUri())}</code></li>
+          <li>만들어진 클라이언트 ID를 위 칸에 붙여 넣어 저장하고, 구글 캘린더 연결을 누릅니다.</li></ol>
+          <p class="hint">콘솔의 메뉴 이름은 구글 개편에 따라 다를 수 있어요. 연결은 구글이 정한 시간(보통 1시간) 동안 유지되고, 끝나면 구글 다시 연결을 한 번 누르면 됩니다.</p></details>` : ""}
+      ${ST.gcal ? `${G.ready() ? `<div class="prow"><div><b>새 일정을 저장할 곳</b><span>일정을 만들 때마다 바꿀 수도 있어요.</span></div>${seg("gdefault", [["0", "이 앱"], ["1", "구글 캘린더"]], ST.gcalDefault ? "1" : "0")}</div>` : ""}
+        <div class="btnrow"><button class="btn sm ghost" data-act="g-off">연동 끄기</button></div>` : ""}
+      <p class="hint">구글 일정은 구글에 그대로 있어요. 이 앱에서 고치거나 지우면 구글 캘린더에도 바로 반영됩니다.</p></section>`;
+  }
+  function aiPrefs() {
+    if (!AI.usable) return '<section class="card"><h2>AI 기능</h2><p class="hint">AI 일정 입력과 AI 일기 도우미는 깃허브 주소로 여는 홈 화면 앱에서 Gemini API 키를 넣어 씁니다.</p></section>';
+    const models = Array.isArray(Keys.get("models")) ? Keys.get("models") : [];
+    return `<section class="card"><h2>AI 기능</h2>
+      <div class="prow"><div><b>Gemini API 키</b><span>AI 일정 입력과 AI 일기 도우미는 키를 넣어야 열립니다.</span></div>${AI.ready() ? '<span class="badge ok">연결됨</span>' : '<span class="badge">키 필요</span>'}</div>
+      ${AI.ready() ? `<div class="prow"><div><b>모델</b><span>응답이 빠른 flash 계열을 기본으로 골랐어요.</span></div>
+          <select id="ai-model" data-on="ai-model" aria-label="Gemini 모델">${models.map((m) => `<option value="${esc(m)}" ${m === Keys.get("model") ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></div>
+        <div class="btnrow"><button class="btn sm ghost danger" data-act="ai-key-clear">키 지우기</button></div>`
+      : `<form class="keyform" data-form="gemini-key"><label class="f"><span>API 키</span>
+          <input id="key-gemini" data-keep name="key" type="password" autocomplete="off" spellcheck="false" placeholder="Gemini API 키 붙여넣기"></label>
+          <button class="btn sm primary" type="submit" ${S.aiBusy ? "disabled" : ""}>${S.aiBusy ? "확인 중…" : "연결 확인"}</button></form>
+        ${S.aiErr ? `<p class="errmsg" role="alert">${esc(S.aiErr)}</p>` : ""}`}
+      <p class="hint">키는 이 기기에만 저장하고 백업 파일에 넣지 않습니다. AI를 쓰면 입력한 문장, 그날 일정·할 일, 일기 내용이 이 기기에서 Google Gemini로 전송됩니다. 요금과 무료 한도는 키를 발급한 구글 계정 기준입니다.
+        <a class="link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio에서 키 발급</a></p></section>`;
+  }
   function viewPrefs() {
     const where = Store.backend === "db" ? "Claude 계정의 이 앱 전용 저장소에 저장돼요. 다른 기기에서 열어도 같은 내용이 보입니다."
       : Store.backend === "local-fallback" ? "저장소에 연결하지 못해 지금은 이 브라우저에만 저장하고 있어요. 새로고침하면 다시 연결을 시도합니다."
@@ -643,14 +691,8 @@
         <div class="prow"><div><b>계절 테마</b><span>자동은 3~5월 봄, 6~8월 여름, 9~11월 가을, 12~2월 겨울이에요.</span></div>${seg("season", [["auto", "자동"], ["spring", "봄"], ["summer", "여름"], ["autumn", "가을"], ["winter", "겨울"]], ST.season, "sm")}</div>
         <p class="hint">공휴일은 2026·2027년 월력요항 기준으로 표시합니다(대체공휴일 포함). 다른 해는 날짜가 고정된 공휴일만 나와요.</p>
       </section>
-      <section class="card"><h2>구글 캘린더</h2>
-        ${!G.available() ? `<p class="hint">${STANDALONE ? "홈 화면 앱 ver1에는 구글 캘린더 연동이 들어 있지 않아요. 연동은 Claude 안에서 여는 버전에서만 동작합니다." : "이 화면에서는 구글 캘린더 연동을 쓸 수 없어요. Claude에서 이 앱을 열고, 구글 캘린더 커넥터가 연결되어 있는지 확인해 주세요."}</p>`
-        : `<div class="prow"><div><b>양방향 연동</b><span>구글 일정을 불러오고, 여기서 만든 일정을 구글 캘린더에 저장합니다.</span></div>
-            <div class="gbox">${gStatusHtml()}</div></div>
-          ${ST.gcal ? `<div class="prow"><div><b>새 일정을 저장할 곳</b><span>일정을 만들 때마다 바꿀 수도 있어요.</span></div>${seg("gdefault", [["0", "이 앱"], ["1", "구글 캘린더"]], ST.gcalDefault ? "1" : "0")}</div>
-          <div class="btnrow"><button class="btn sm ghost" data-act="g-off">연동 끄기</button></div>` : ""}
-          <p class="hint">구글 일정은 구글에 그대로 있어요. 이 앱에서 고치거나 지우면 구글 캘린더에도 바로 반영됩니다.</p>`}
-      </section>
+      ${googlePrefs()}
+      ${aiPrefs()}
       <section class="card"><h2>알람</h2>
         <div class="prow"><div><b>알람 소리</b><span>알림이 울릴 때 짧은 벨 소리를 냅니다.</span></div>
           <div class="btnrow"><button class="btn sm" data-act="sound-test">소리 들어보기</button><label class="switch"><input id="pref-sound" type="checkbox" data-on="sound" ${ST.sound ? "checked" : ""} aria-label="알람 소리"><i></i></label></div></div>
@@ -679,7 +721,7 @@
     return Object.assign({
       id: U.uid(), title: "", date, endDate: date, allDay: true, start: "09:00", end: "10:00",
       color: COLORS[{ spring: 0, summer: 4, autumn: 1, winter: 5 }[season()]],
-      alarm: "", place: "", memo: "", target: ST.gcal && ST.gcalDefault && G.available() ? "google" : "local"
+      alarm: "", place: "", memo: "", target: ST.gcal && ST.gcalDefault && G.ready() ? "google" : "local"
     }, patch || {});
   }
   function openEvent(ev, isNew) {
@@ -706,7 +748,7 @@
   }
   function sheetEvent() {
     const sh = S.sheet, e = sh.ev;
-    const canG = ST.gcal && G.available();
+    const canG = ST.gcal && G.ready();
     return `<div class="sheet-back" data-act="sheet-back"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
       <form id="ev-form" data-form="event" class="${e.allDay ? "allday" : ""}">
         <header><h2 id="sheet-title">${sh.isNew ? "새 일정" : "일정 수정"}</h2>${e.g ? '<span class="badge g">구글 캘린더</span>' : ""}</header>
@@ -760,13 +802,36 @@
       <header><h2 id="sheet-title">메뉴</h2><span class="sp"></span><button class="x" data-act="sheet-close" aria-label="닫기">×</button></header>
       <div class="mlist">
         <button class="mrow" data-act="menu-today">오늘로 이동</button>
+        ${AI.usable ? `<button class="mrow" data-act="ai-open" data-date="${U.today()}">AI 일정 입력</button>` : ""}
         <div class="prow"><div><b>한 주의 시작</b></div>${seg("weekstart", [[0, "일요일"], [1, "월요일"]], ST.weekStart)}</div>
         ${G.available() ? `<div class="prow"><div><b>구글 캘린더</b></div><div class="gbox">${gStatusHtml()}</div></div>` : ""}
         <button class="mrow" data-act="tab" data-v="alarms">알람</button>
         <button class="mrow" data-act="tab" data-v="prefs">설정</button>
       </div></div></div>`;
   }
-  const SHEETS = { event: sheetEvent, export: sheetExport, day: sheetDay, menu: sheetMenu };
+  function sheetAi() {
+    const sh = S.sheet;
+    const head = `<div class="sheet-back ${mobile() ? "bottom" : ""}" data-act="sheet-back"><div class="sheet day" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <header><h2 id="sheet-title">AI 일정 입력</h2><span class="sp"></span><button class="x" data-act="sheet-close" aria-label="닫기">×</button></header>`;
+    if (!AI.ready()) {
+      return `${head}<p>이 기능은 Gemini API 키를 넣어야 쓸 수 있어요. 키는 이 기기에만 저장됩니다.</p>
+        <div class="btnrow"><button class="btn primary" data-act="tab" data-v="prefs">설정에서 키 넣기</button></div></div></div>`;
+    }
+    const items = sh.items;
+    const line = (it) => `${it.kind === "todo" ? "할 일" : "일정"} · ${U.fmtShort(it.date)}${it.endDate > it.date ? " ~ " + U.fmtShort(it.endDate) : ""}${it.allDay ? "" : " " + U.fmtTime(it.start) + (it.end ? " – " + U.fmtTime(it.end) : "")}${it.place ? " · " + esc(it.place) : ""}`;
+    return `${head}
+      <form data-form="ai-run"><label class="f"><span>문장으로 적어 주세요</span>
+        <textarea id="ai-text" name="text" rows="3" maxlength="1000" placeholder="예: 다음 주 화요일 오후 3시 교수님 미팅, 금요일까지 논문 제출">${esc(sh.text)}</textarea></label>
+        <div class="btnrow"><button class="btn primary" type="submit" ${sh.busy ? "disabled" : ""}>${sh.busy ? "정리하는 중…" : items ? "다시 정리" : "정리하기"}</button>
+          <span class="hint">${U.fmtShort(sh.date)} 기준 · 문장이 Google Gemini로 전송돼요</span></div></form>
+      ${sh.err ? `<p class="errmsg" role="alert">${esc(sh.err)}</p>` : ""}
+      ${!items ? "" : !items.length ? '<p class="empty">문장에서 일정이나 할 일을 찾지 못했어요.</p>'
+        : `<ul class="ailist">${items.map((it, i) => `<li><label><input type="checkbox" name="ai-item" value="${i}" id="ai-item-${i}" checked>
+            <span class="ai-main"><b>${esc(it.title)}</b><small>${line(it)}</small></span></label></li>`).join("")}</ul>
+          <div class="btnrow"><button class="btn primary" data-act="ai-add">고른 항목 추가</button></div>`}
+      </div></div>`;
+  }
+  const SHEETS = { event: sheetEvent, export: sheetExport, day: sheetDay, menu: sheetMenu, ai: sheetAi };
   const liveSheet = () => S.sheet && (S.sheet.type === "day" || S.sheet.type === "menu");
   function renderSheet() {
     const root = $("#sheet-root");
@@ -1115,7 +1180,7 @@
     if (S.tab !== tab || fresh) S.keepSkip = true;
     S.tab = tab;
     if (tab !== "home") { S.edit = false; S.selW = null; }
-    if (liveSheet()) { S.sheet = null; renderSheet(); }
+    if (liveSheet() || (S.sheet && S.sheet.type === "ai")) { S.sheet = null; renderSheet(); }
     if (location.hash.slice(1) !== tab) { try { location.hash = tab; } catch (e) { /* 주소를 바꿀 수 없어도 화면은 바뀐다 */ } }
     load();
   }
@@ -1166,8 +1231,86 @@
       const m = mdata(monthKey(el.dataset.date));
       if (m) { delete m.todos[el.dataset.id]; Store.saveMonth(monthKey(el.dataset.date)); dataChanged(); }
     },
-    "diary-go"(el) { S.diaryDate = el.dataset.date; go("diary", true); },
-    "diary-week"(el) { S.diaryDate = addDays(S.diaryDate, Number(el.dataset.v)); go("diary", true); },
+    "diary-go"(el) { S.diaryDate = el.dataset.date; S.aiDiary = null; go("diary", true); },
+    "diary-week"(el) { S.diaryDate = addDays(S.diaryDate, Number(el.dataset.v)); S.aiDiary = null; go("diary", true); },
+    "ai-open"(el) {
+      S.sheet = { type: "ai", date: el.dataset.date || U.today(), text: "", busy: false, err: null, items: null };
+      renderSheet();
+      const t = $("#ai-text");
+      if (t) t.focus();
+    },
+    async "ai-add"() {
+      const sh = S.sheet;
+      if (!sh || sh.type !== "ai" || !sh.items) return;
+      const picked = $$('input[name="ai-item"]:checked').map((x) => sh.items[Number(x.value)]).filter(Boolean);
+      if (!picked.length) { toast("추가할 항목을 골라 주세요."); return; }
+      if (!(await ensure(Array.from(new Set(picked.map((p) => monthKey(p.date))))))) return;
+      picked.forEach((it) => {
+        if (it.kind === "todo") {
+          const id = U.uid();
+          mdata(monthKey(it.date)).todos[id] = { id, title: it.title, date: it.date, done: false };
+          Store.saveMonth(monthKey(it.date));
+        } else {
+          saveLocalEvent(newEvent(it.date, {
+            title: it.title, endDate: it.endDate, allDay: it.allDay, start: it.start || "09:00",
+            end: it.end || (it.start ? U.addMinutes(it.start, 60) : "10:00"), place: it.place, target: "local"
+          }), null);
+        }
+      });
+      S.sheet = null;
+      renderSheet();
+      toast(`${picked.length}개를 추가했어요.`);
+      load();
+    },
+    async "ai-diary"(el) {
+      const kind = el.dataset.v, date = S.diaryDate;
+      if (!AI.ready()) { S.aiDiary = { needKey: true }; render(); return; }
+      const label = (list, k) => (list.find((x) => x[0] === k) || [])[2] || "";
+      let job;
+      if (kind === "draft") {
+        const cur = diaryOn(date) || {};
+        const ta = $("#diary-text");
+        const ctx = {
+          date: U.fmtDate(date, true),
+          events: eventsOn(date).slice(0, 20).map((e) => `${e.title}(${timeLabel(e)})`),
+          todos: todosOn(date).slice(0, 20).map((t) => `${t.title}(${t.done ? "완료" : "미완료"})`),
+          mood: label(MOODS, cur.mood), weather: label(WEATHERS, cur.weather),
+          notes: (ta ? ta.value : cur.text || "").trim().slice(0, 2000)
+        };
+        if (!ctx.events.length && !ctx.todos.length && !ctx.mood && !ctx.notes) {
+          S.aiDiary = { err: "초안을 쓸 기록이 없어요. 일정, 할 일, 기분 중 하나를 먼저 남겨 주세요." };
+          render();
+          return;
+        }
+        job = () => AI.diaryDraft(ctx);
+      } else {
+        const ws = U.weekStartOf(date, ST.weekStart);
+        const entries = [];
+        for (let i = 0; i < 7; i++) {
+          const d = addDays(ws, i), x = diaryOn(d);
+          if (x && (x.text || x.mood)) entries.push(`${U.fmtDate(d)}: ${x.mood ? "[기분 " + label(MOODS, x.mood) + "] " : ""}${(x.text || "").slice(0, 1500)}`);
+        }
+        if (!entries.length) { S.aiDiary = { err: "이번 주에 쓴 일기가 없어요." }; render(); return; }
+        job = () => AI.weekSummary(entries);
+      }
+      const a = S.aiDiary = { kind, busy: true };
+      render();
+      try { a.text = await job(); } catch (e) { a.err = AI.message(e); }
+      a.busy = false;
+      if (S.aiDiary === a && S.tab === "diary") render();
+    },
+    "ai-diary-insert"() {
+      const a = S.aiDiary;
+      if (!a || !a.text) return;
+      const ta = $("#diary-text");
+      const cur = (ta ? ta.value : "").trimEnd();
+      setDiary(S.diaryDate, { text: (cur ? cur + "\n\n" : "") + a.text });
+      S.aiDiary = null;
+      S.keepSkip = true;
+      render();
+    },
+    "ai-diary-close"() { S.aiDiary = null; render(); },
+    "ai-key-clear"() { AI.clear(); S.aiErr = null; render(); toast("Gemini API 키를 지웠어요."); },
     "diary-mood"(el) { const cur = diaryOn(S.diaryDate) || {}; setDiary(S.diaryDate, { mood: cur.mood === el.dataset.v ? "" : el.dataset.v }); render(); },
     "diary-weather"(el) { const cur = diaryOn(S.diaryDate) || {}; setDiary(S.diaryDate, { weather: cur.weather === el.dataset.v ? "" : el.dataset.v }); render(); },
     "diary-photo-del"() {
@@ -1175,9 +1318,24 @@
       if (cur && cur.photo) { Img.remove(cur.photo); setDiary(S.diaryDate, { photo: "" }); render(); }
     },
     "alarm-del"(el) { ST.alarms = ST.alarms.filter((a) => a.id !== el.dataset.id); Store.settings.alarms = ST.alarms; Store.saveSettings(); render(); },
-    "g-connect"() { ST.gcal = true; Store.saveSettings(); S.gRange = ""; render(); loadG(true); },
+    "g-connect"() {
+      if (G.isRest()) {
+        if (!G.clientId()) {
+          toast("먼저 설정에서 구글 OAuth 클라이언트 ID를 넣어 주세요.", 5000);
+          if (S.tab !== "prefs") go("prefs");
+          return;
+        }
+        G.signIn();
+        return;
+      }
+      ST.gcal = true;
+      Store.saveSettings();
+      S.gRange = "";
+      render();
+      loadG(true);
+    },
     "g-refresh"() { S.gRange = ""; loadG(true); },
-    "g-off"() { ST.gcal = false; ST.gcalDefault = false; S.gErr = null; Store.saveSettings(); dataChanged(); },
+    "g-off"() { if (G.isRest()) G.signOut(); ST.gcal = false; ST.gcalDefault = false; S.gErr = null; Store.saveSettings(); dataChanged(); },
     "edit-start"() { S.edit = true; S.selW = null; S.confirmReset = false; render(); },
     "edit-done"() { S.edit = false; S.selW = null; S.confirmReset = false; render(); },
     "export-open"() { S.sheet = { type: "export", busy: false, err: null, preview: null, manual: false }; renderSheet(); },
@@ -1298,6 +1456,7 @@
       render();
     },
     sound(el) { ST.sound = el.checked; Store.saveSettings(); },
+    "ai-model"(el) { Keys.set("model", el.value); },
     async restore(el) {
       const file = el.files && el.files[0];
       el.value = "";
@@ -1381,6 +1540,43 @@
       if (q2) q2.focus();
     },
     event() { submitEvent(); },
+    async "gemini-key"(form) {
+      const key = form.elements.key.value.trim();
+      if (!key) { form.elements.key.focus(); return; }
+      S.aiBusy = true;
+      S.aiErr = null;
+      render();
+      let ok = false;
+      try {
+        await AI.connect(key);
+        ok = true;
+      } catch (e) {
+        S.aiErr = AI.message(e);
+      }
+      S.aiBusy = false;
+      if (ok) { S.keepSkip = true; toast("Gemini에 연결했어요. AI 기능을 쓸 수 있어요."); }
+      render();
+    },
+    gclient(form) {
+      const id = form.elements.gclient.value.trim();
+      Keys.set("gclient", id);
+      if (!id) { G.signOut(); toast("클라이언트 ID를 지웠어요."); }
+      else if (!/\.apps\.googleusercontent\.com$/.test(id)) toast("저장했어요. 다만 클라이언트 ID는 보통 .apps.googleusercontent.com으로 끝나요.", 5000);
+      else toast("클라이언트 ID를 저장했어요. 구글 캘린더 연결을 눌러 주세요.", 5000);
+      render();
+    },
+    async "ai-run"(form) {
+      const sh = S.sheet;
+      if (!sh || sh.type !== "ai" || sh.busy) return;
+      sh.text = form.elements.text.value.trim();
+      if (!sh.text) { sh.err = "정리할 문장을 적어 주세요."; renderSheet(); return; }
+      sh.busy = true;
+      sh.err = null;
+      renderSheet();
+      try { sh.items = await AI.parseSchedule(sh.text, sh.date); } catch (e) { sh.err = AI.message(e); }
+      sh.busy = false;
+      if (S.sheet === sh) renderSheet();
+    },
     alarm(form) {
       const time = form.elements.time.value;
       if (!time) { toast("알람 시간을 정해 주세요."); return; }
@@ -1504,6 +1700,8 @@
     const plainV1 = valid && b.v !== 2 && !b.bg.photo && !b.widgets.some((w) => w.type === "photo");
     if (!valid || plainV1) ST.board = Board.defaults(mobile() ? "phone" : "desktop", season());
     else b.v = 2;
+    const gret = G.handleRedirect();
+    if (gret === "ok") { ST.gcal = true; Store.saveSettings(); }
     const h = location.hash.slice(1);
     if (TABS.some((t) => t[0] === h)) S.tab = h;
     else if (mobile()) S.tab = "calendar";
@@ -1511,6 +1709,8 @@
     document.body.classList.remove("booting");
     saveChip(Store.status);
     await load();
+    if (gret === "ok") toast("구글 캘린더에 연결했어요.");
+    if (gret === "error") toast("구글 연결을 마치지 못했어요. 클라이언트 ID와 리디렉션 주소를 확인해 주세요.", 6000);
     if (document.fonts) {
       if (document.fonts.ready) document.fonts.ready.then(requestRender);
       if (document.fonts.addEventListener) document.fonts.addEventListener("loadingdone", requestRender);

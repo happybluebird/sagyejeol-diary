@@ -1,8 +1,8 @@
 /* 사계절 다이어리 오프라인 캐시. 온라인이면 새 파일을 먼저 받고, 끊기면 저장해 둔 파일로 연다 */
-const CACHE = "sagyejeol-v1";
+const CACHE = "sagyejeol-v2";
 const SHELL = [
   "./", "index.html", "styles.css", "manifest.json",
-  "js/util.js", "js/store.js", "js/scene.js", "js/gcal.js", "js/app.js",
+  "js/util.js", "js/store.js", "js/scene.js", "js/ai.js", "js/gcal.js", "js/app.js",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"
 ];
 self.addEventListener("install", (e) => {
