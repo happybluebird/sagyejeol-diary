@@ -36,7 +36,7 @@
   /* Claude 밖(깃허브 페이지, 홈 화면 앱)에서 열렸는지 */
   const STANDALONE = !(window.claude && typeof window.claude.use === "function");
   const installed = () => window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
-  const VERSION = "ver1.1 (1.1.0)";
+  const VERSION = "ver1.1 (1.1.1)";
   let installEvt = null;
   /** Claude 밖에서 파일 저장: 휴대폰은 공유 시트, 그 밖에는 내려받기 */
   async function saveBlob(blob, filename) {
@@ -657,9 +657,10 @@
           <li>API 라이브러리에서 Google Calendar API를 사용 설정합니다.</li>
           <li>OAuth 동의 화면을 만들고, 테스트 사용자에 내 구글 계정을 추가합니다.</li>
           <li>사용자 인증 정보에서 웹 애플리케이션 유형의 OAuth 클라이언트 ID를 만듭니다.</li>
-          <li>승인된 리디렉션 URI에 이 주소를 그대로 넣습니다.<br><code>${esc(G.redirectUri())}</code></li>
+          <li>승인된 JavaScript 원본에 이 주소를 넣습니다. 끝에 /를 붙이지 않습니다.<br><code>${esc(location.origin)}</code></li>
+          <li>승인된 리디렉션 URI에 이 주소를 그대로 넣습니다. 끝의 /까지 같아야 합니다.<br><code>${esc(G.redirectUri())}</code></li>
           <li>만들어진 클라이언트 ID를 위 칸에 붙여 넣어 저장하고, 구글 캘린더 연결을 누릅니다.</li></ol>
-          <p class="hint">콘솔의 메뉴 이름은 구글 개편에 따라 다를 수 있어요. 연결은 구글이 정한 시간(보통 1시간) 동안 유지되고, 끝나면 구글 다시 연결을 한 번 누르면 됩니다.</p></details>` : ""}
+          <p class="hint">구글 화면에 400 오류가 뜨면 위 두 주소가 글자 하나까지 같은지, 클라이언트 유형이 웹 애플리케이션인지 확인해 주세요. 콘솔의 메뉴 이름은 구글 개편에 따라 다를 수 있어요. 연결은 구글이 정한 시간(보통 1시간) 동안 유지되고, 끝나면 구글 다시 연결을 한 번 누르면 됩니다.</p></details>` : ""}
       ${ST.gcal ? `${G.ready() ? `<div class="prow"><div><b>새 일정을 저장할 곳</b><span>일정을 만들 때마다 바꿀 수도 있어요.</span></div>${seg("gdefault", [["0", "이 앱"], ["1", "구글 캘린더"]], ST.gcalDefault ? "1" : "0")}</div>` : ""}
         <div class="btnrow"><button class="btn sm ghost" data-act="g-off">연동 끄기</button></div>` : ""}
       <p class="hint">구글 일정은 구글에 그대로 있어요. 이 앱에서 고치거나 지우면 구글 캘린더에도 바로 반영됩니다.</p></section>`;

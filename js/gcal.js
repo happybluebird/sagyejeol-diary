@@ -27,7 +27,7 @@ const G = (() => {
 
   /* ---------- 홈 화면 앱용 로그인 ---------- */
   const clientId = () => Keys.get("gclient");
-  const redirectUri = () => location.origin + location.pathname;
+  const redirectUri = () => location.origin + location.pathname.replace(/index\.html$/, "");
   function token() {
     const t = Keys.get("gtoken");
     return t && t.exp > Date.now() + 30000 ? t.t : "";
