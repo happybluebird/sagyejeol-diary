@@ -111,16 +111,33 @@ const U = (() => {
     return { time: null, title: s };
   }
   const toNum = (s) => Number(String(s).replace(/,/g, ""));
-  /** "넷플릭스 13,500원", "관리비 · 50000"처럼 끝에 붙은 금액을 떼어 낸다 */
+  const USD_NUM = "(\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?)";
+  /**
+   * 끝에 붙은 금액을 떼어 낸다. "넷플릭스 13,500원", "관리비 · 50000" → 원화,
+   * "Aside US$12", "ChatGPT $20", "도메인 12달러", "12 USD" → 달러
+   */
   function parseAmount(text) {
     const s = String(text).trim();
-    let m = s.match(/^(.*?)[\s·:]*₩?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*(원)?$/);
+    const tidy = (t) => t.trim().replace(/[\s·:-]+$/, "");
+    let m = s.match(new RegExp("^(.*?)[\\s·:]*(?:US\\$|\\$|USD\\s*)\\s*" + USD_NUM + "\\s*$", "i"))
+      || s.match(new RegExp("^(.*?)[\\s·:]*" + USD_NUM + "\\s*(?:달러|불|USD)\\s*$", "i"));
+    if (m && m[1].trim()) return { title: tidy(m[1]), amount: toNum(m[2]), cur: "USD" };
+    m = s.match(/^(.*?)[\s·:]*₩?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*(원)?$/);
     if (m && m[1].trim() && (m[3] || m[2].includes(",") || toNum(m[2]) >= 100)) {
-      return { title: m[1].trim().replace(/[\s·:-]+$/, ""), amount: toNum(m[2]) };
+      return { title: tidy(m[1]), amount: toNum(m[2]), cur: "KRW" };
     }
     m = s.match(/^₩?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*원\s+(.+)$/);
-    if (m) return { title: m[2].trim(), amount: toNum(m[1]) };
-    return { title: s, amount: null };
+    if (m) return { title: m[2].trim(), amount: toNum(m[1]), cur: "KRW" };
+    return { title: s, amount: null, cur: "KRW" };
+  }
+  /** 제목 어디에 있든 금액을 찾는다(구글 일정 제목용) */
+  function findAmount(text) {
+    const s = String(text);
+    let m = s.match(new RegExp("(?:US\\$|\\$|USD\\s*)\\s*" + USD_NUM, "i")) || s.match(new RegExp(USD_NUM + "\\s*(?:달러|USD)", "i"));
+    if (m) return { amount: toNum(m[1]), cur: "USD" };
+    m = s.match(/(\d{1,3}(?:,\d{3})+|\d+)\s*원/);
+    if (m) return { amount: toNum(m[1]), cur: "KRW" };
+    return { amount: null, cur: "KRW" };
   }
   function makeDate(y, m, d) {
     const dt = new Date(y, m - 1, d);
@@ -163,10 +180,10 @@ const U = (() => {
       take(m[0].length);
     }
     if (!s) return null;
-    let amount = null;
-    if (cat === "money" || (!cat && /원\s*$/.test(s))) {
+    let amount = null, cur = "KRW";
+    if (cat === "money" || (!cat && /(원|달러|USD)\s*$|\$\s*\d/i.test(s))) {
       const p = parseAmount(s);
-      if (p.amount != null) { s = p.title; amount = p.amount; if (!cat) cat = "money"; }
+      if (p.amount != null) { s = p.title; amount = p.amount; cur = p.cur; if (!cat) cat = "money"; }
     }
     if (!cat) cat = "normal";
     let start = "", end = "";
@@ -181,7 +198,7 @@ const U = (() => {
         if (q.time) { start = q.time; s = q.title; }
       }
     }
-    return { cat, title: s.trim().slice(0, 200), date: date || base, allDay: !start, start, end, amount, hadDate: !!date };
+    return { cat, title: s.trim().slice(0, 200), date: date || base, allDay: !start, start, end, amount, cur, hadDate: !!date };
   }
   const won = (n) => (Number(n) || 0).toLocaleString("ko-KR") + "원";
   const addMinutes = (t, n) => {
@@ -193,6 +210,6 @@ const U = (() => {
   return {
     pad, ymd, parse, addDays, today, monthKey, shiftMonth, hm, DOW, esc, uid, clamp, clone,
     monthGrid, weekStartOf, fmtTime, fmtDate, fmtShort, holiday, seasonOf, SEASON_NAME,
-    parseQuick, addMinutes, parseAmount, parseLine, won
+    parseQuick, addMinutes, parseAmount, findAmount, parseLine, won
   };
 })();

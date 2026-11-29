@@ -116,7 +116,9 @@ const AI = (() => {
             start: { type: "STRING" },
             end: { type: "STRING" },
             place: { type: "STRING" },
-            amount: { type: "NUMBER" }
+            amount: { type: "NUMBER" },
+            currency: { type: "STRING", enum: ["KRW", "USD"] },
+            flow: { type: "STRING", enum: ["out", "in"] }
           },
           required: ["kind", "title", "date", "allDay"]
         }
@@ -141,7 +143,8 @@ const AI = (() => {
       "규칙:",
       "- kind는 네 가지다. 시험·면접·발표처럼 놓치면 안 되거나 사용자가 중요하다고 한 일은 important,",
       "  결제·구독·납부·송금·월세처럼 돈이 오가는 일은 money, 해야 할 일·준비물은 todo, 나머지 약속·모임·수업은 event.",
-      "- money는 문장에 금액이 있으면 amount에 원 단위 숫자로 넣는다. 금액이 없으면 amount를 넣지 않는다.",
+      "- money는 문장에 금액이 있으면 amount에 숫자로 넣고, 달러($, US$, 달러)면 currency를 USD로, 원이면 KRW로 한다. 금액이 없으면 amount를 넣지 않는다.",
+      "- money 중 월급·용돈·환급·입금처럼 들어오는 돈은 flow를 in, 나가는 돈은 out으로 한다.",
       "- date와 endDate는 YYYY-MM-DD, start와 end는 24시간 HH:MM으로 쓴다.",
       "- 시간이 없으면 allDay를 true로 하고 start와 end를 넣지 않는다. 끝나는 시간이 없으면 end를 넣지 않는다.",
       "- '~까지'로 적힌 마감은 그 날짜의 todo로 한다.",
@@ -155,9 +158,9 @@ const AI = (() => {
       if (!x || typeof x.title !== "string" || !x.title.trim() || !validDate(x.date)) return null;
       const timed = !x.allDay && validTime(x.start);
       const cat = { important: "important", todo: "todo", money: "money" }[x.kind] || "normal";
-      const amount = cat === "money" && Number(x.amount) > 0 ? Math.round(Number(x.amount)) : null;
+      const amount = cat === "money" && Number(x.amount) > 0 ? Math.round(Number(x.amount) * 100) / 100 : null;
       return {
-        cat, amount,
+        cat, amount, cur: x.currency === "USD" ? "USD" : "KRW", flow: x.flow === "in" ? "in" : "out",
         title: x.title.trim().slice(0, 200),
         date: x.date,
         endDate: validDate(x.endDate) && x.endDate >= x.date ? x.endDate : x.date,

@@ -132,6 +132,14 @@ const Store = (() => {
     else if (!busy) setStatus("saved");
   }
 
+  /** 기다리는 저장을 지금 바로 시작한다. 이 기기 저장은 이 호출 안에서 끝난다(화면을 떠나기 직전에 부른다) */
+  function flushAll() {
+    pending.forEach((p, key) => {
+      if (!p.dirty || p.writing) return;
+      clearTimeout(p.timer);
+      flush(key);
+    });
+  }
   function saveSettings() {
     schedule("main", async () => {
       const data = U.clone(settings);
@@ -180,7 +188,7 @@ const Store = (() => {
   }
 
   return {
-    init, month, cached, saveSettings, saveMonth, exportAll, importAll,
+    init, month, cached, saveSettings, saveMonth, exportAll, importAll, flushAll,
     get settings() { return settings; },
     get backend() { return backend; },
     get status() { return status; },
