@@ -4,7 +4,29 @@
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const { parse, addDays, monthKey, shiftMonth, esc, clamp } = U;
 
-  const COLORS = ["#e58a8a", "#f0a35e", "#e2bd4a", "#8cc58a", "#62b6c9", "#7d9be0", "#b38fd9", "#a39a8f"];
+  /* 종류 체계: 중요(파스텔 레드) · 할 일(파스텔 블루) · 금액(파스텔 옐로우), 나머지는 기본 일정(회색) */
+  const CAT = {
+    normal: { name: "일정", bar: "#ab9f8f" },
+    important: { name: "중요", bar: "#e07b74" },
+    todo: { name: "할 일", bar: "#6f9be0" },
+    money: { name: "금액", bar: "#d9ad2c" }
+  };
+  const CAT_ORDER = ["important", "normal", "money", "todo"];
+  const catOf = (e) => (e && e.cat && CAT[e.cat] && e.cat !== "todo" ? e.cat : "normal");
+  const MONEY_RE = /💳|결제|구독|납부|이체|송금|월세|관리비|요금|카드값|적금/;
+  /** 구글 일정 제목에서 금액 일정인지와 금액을 짐작한다 */
+  function guessMoney(title) {
+    const m = String(title).match(/(\d{1,3}(?:,\d{3})+|\d+)\s*원/);
+    return { money: !!m || MONEY_RE.test(title), amount: m ? Number(m[1].replace(/,/g, "")) : null };
+  }
+  const amountOf = (v) => {
+    const n = Number(String(v == null ? "" : v).replace(/[^\d]/g, ""));
+    return n > 0 ? n : null;
+  };
+  function catPills(name, cur, withTodo, on) {
+    return `<div class="cats" role="radiogroup">${CAT_ORDER.filter((c) => withTodo || c !== "todo").map((c) =>
+      `<label class="catpill c-${c}"><input type="radio" name="${name}" value="${c}" id="${name}-${c}" ${c === cur ? "checked" : ""} data-on="${on}"><span>${CAT[c].name}</span></label>`).join("")}</div>`;
+  }
   const GCOLOR = "#7d9be0";
   const BG_COLORS = ["#f6e3cf", "#fbe3ea", "#d9eef6", "#e1e8f6", "#e4efd9", "#f3ecd9", "#2a2724", "#ffffff"];
   const ALARM_OPTS = [["", "알림 없음"], ["0", "정시"], ["5", "5분 전"], ["10", "10분 전"], ["30", "30분 전"], ["60", "1시간 전"], ["1440", "하루 전"]];
@@ -24,7 +46,7 @@
 
   const S = {
     tab: "home", ym: U.today().slice(0, 7), sel: U.today(), diaryDate: U.today(),
-    edit: false, selW: null, confirmReset: false, sheet: null, quickType: "event",
+    edit: false, selW: null, confirmReset: false, sheet: null, quickType: "normal", hide: {},
     gBusy: false, gErr: null, gAt: 0, gRange: "", layout: {}, ringing: [], snooze: [], alarmMode: "daily"
   };
   let ST = null;
@@ -36,7 +58,7 @@
   /* Claude 밖(깃허브 페이지, 홈 화면 앱)에서 열렸는지 */
   const STANDALONE = !(window.claude && typeof window.claude.use === "function");
   const installed = () => window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
-  const VERSION = "ver1.1 (1.1.1)";
+  const VERSION = "ver1.2 (1.2.0)";
   let installEvt = null;
   /** Claude 밖에서 파일 저장: 휴대폰은 공유 시트, 그 밖에는 내려받기 */
   async function saveBlob(blob, filename) {
@@ -101,7 +123,10 @@
   function decorate(g) {
     const m = mdata(monthKey(g.date));
     const meta = (m && m.gmeta && m.gmeta[g.gid]) || {};
-    return Object.assign({}, g, { color: meta.color || GCOLOR, alarm: meta.alarm == null ? "" : meta.alarm });
+    const guess = guessMoney(g.title);
+    const cat = CAT[meta.cat] ? meta.cat : guess.money ? "money" : "normal";
+    const amount = meta.amount != null ? meta.amount : cat === "money" ? guess.amount : null;
+    return Object.assign({}, g, { cat, amount, alarm: meta.alarm == null ? "" : meta.alarm });
   }
   function eventsOn(date) {
     const list = localEventsOn(date).concat(ST.gcal ? G.eventsOn(date).map(decorate) : []);
@@ -184,35 +209,36 @@
     }
     const m = mdata(monthKey(date));
     if (!m) return;
-    const plainMeta = meta.color === GCOLOR && (meta.alarm === "" || meta.alarm == null);
-    if (plainMeta && !m.gmeta[gid]) return;
-    if (plainMeta) delete m.gmeta[gid];
-    else m.gmeta[gid] = { color: meta.color, alarm: meta.alarm == null ? "" : meta.alarm };
+    m.gmeta[gid] = { cat: catOf(meta), amount: meta.cat === "money" ? amountOf(meta.amount) : null, alarm: meta.alarm == null ? "" : meta.alarm };
     Store.saveMonth(monthKey(date));
   }
 
   /* ---------- 목록 조각 ---------- */
   function evRow(e, showDate) {
     return `<li class="ev"><button class="ev-main" data-act="ev-open" data-id="${esc(e.id)}" data-date="${e.date}">
-      <i class="dot" style="--c:${col(e.color)}"></i>
+      <i class="dot" style="--c:${CAT[catOf(e)].bar}"></i>
       <span class="ev-t">${esc(e.title)}</span>
       <span class="ev-s">${showDate ? U.fmtShort(e.date) + " · " : ""}${timeLabel(e)}${e.place ? " · " + esc(e.place) : ""}</span></button>
+      ${catOf(e) === "money" && e.amount ? `<span class="badge c-money">${U.won(e.amount)}</span>` : catOf(e) === "important" ? '<span class="badge c-important">중요</span>' : ""}
       ${e.alarm !== "" && e.alarm != null ? '<span class="badge bell">알림</span>' : ""}${e.g ? '<span class="badge g" title="구글 캘린더 일정">G</span>' : ""}</li>`;
   }
   function todoRow(t) {
     return `<li class="todo ${t.done ? "done" : ""}"><label><input type="checkbox" data-on="todo-toggle" data-id="${t.id}" data-date="${t.date}" ${t.done ? "checked" : ""}><span>${esc(t.title)}</span></label>
       <button class="x" data-act="todo-del" data-id="${t.id}" data-date="${t.date}" aria-label="할 일 삭제">×</button></li>`;
   }
+  const QUICK_HINT = { normal: "예: 오후 3시 회의", important: "예: 오후 2시 면접", todo: "할 일을 적어 주세요", money: "예: 넷플릭스 13,500" };
   function quickAdd(date) {
     return `<form class="quick" data-form="quick" data-date="${date}">
-      ${seg("quick", [["event", "일정"], ["todo", "할 일"]], S.quickType, "sm")}
-      <input id="quick-input" data-keep name="q" type="text" autocomplete="off" maxlength="200" aria-label="${S.quickType === "event" ? "일정 빠른 입력" : "할 일 빠른 입력"}" placeholder="${S.quickType === "event" ? "예: 오후 3시 회의" : "할 일을 적어 주세요"}">
+      ${seg("quick", CAT_ORDER.map((c) => [c, CAT[c].name]), S.quickType, "sm qcat")}
+      <input id="quick-input" data-keep name="q" type="text" autocomplete="off" maxlength="200" aria-label="${CAT[S.quickType].name} 빠른 입력" placeholder="${QUICK_HINT[S.quickType]}">
       <button class="btn primary sm" type="submit">추가</button></form>`;
   }
   function dayBlocks(date) {
     const evs = eventsOn(date), tds = todosOn(date);
     const done = tds.filter((t) => t.done).length;
-    return `<div class="blk"><div class="blk-h"><h3>일정</h3><button class="btn sm ghost" data-act="ev-new" data-date="${date}">자세히 추가</button></div>
+    const sum = evs.filter((e) => catOf(e) === "money" && e.date === date).reduce((a, e) => a + (Number(e.amount) || 0), 0);
+    return `<div class="blk"><div class="blk-h"><h3>일정${sum ? ` <span class="count">금액 ${U.won(sum)}</span>` : ""}</h3>
+        <div class="btnrow"><button class="btn sm ghost" data-act="bulk-open" data-date="${date}">묶어서 추가</button><button class="btn sm ghost" data-act="ev-new" data-date="${date}">자세히</button></div></div>
       ${evs.length ? `<ul class="list">${evs.map((e) => evRow(e)).join("")}</ul>` : '<p class="empty">일정이 없어요.</p>'}</div>
       <div class="blk"><div class="blk-h"><h3>할 일</h3>${tds.length ? `<span class="count">${done}/${tds.length}</span>` : ""}</div>
       ${tds.length ? `<ul class="list">${tds.map(todoRow).join("")}</ul>` : '<p class="empty">할 일이 없어요.</p>'}</div>
@@ -297,8 +323,10 @@
     const t = U.today();
     const key = t + "|" + dataVer + "|" + ST.weekStart;
     if (memo.key !== key) {
-      const itemsOf = (day) => eventsOn(day).map((e) => ({ title: e.title, time: e.allDay ? "종일" : U.fmtTime(e.start), color: col(e.color) }))
-        .concat(todosOn(day).map((x) => ({ title: x.title, time: x.done ? "완료" : "할 일", color: "#a39a8f", done: x.done })));
+      const itemsOf = (day) => eventsOn(day).map((e) => ({
+        title: catOf(e) === "money" && e.amount ? `${e.title} ${U.won(e.amount)}` : e.title,
+        time: e.allDay ? "종일" : U.fmtTime(e.start), color: CAT[catOf(e)].bar
+      })).concat(todosOn(day).map((x) => ({ title: x.title, time: x.done ? "완료" : "할 일", color: CAT.todo.bar, done: x.done })));
       const items = itemsOf(t), items2 = itemsOf(addDays(t, 1));
       const marks = new Set();
       const [y, m] = t.split("-").map(Number);
@@ -459,12 +487,14 @@
       const hol = U.holiday(date);
       const evs = eventsOn(date), tds = todosOn(date), di = diaryOn(date);
       const cls = ["cell", date.slice(0, 7) !== S.ym && "out", date === t && "today", date === S.sel && "sel",
+        !evs.length && !tds.length && "empty",
         (d.getDay() === 0 || hol) && "sun", d.getDay() === 6 && !hol && "sat"].filter(Boolean).join(" ");
-      const chips = evs.slice(0, 3).map((e) => `<span class="chip" style="--c:${col(e.color)}">${esc(e.title)}</span>`).join("");
-      const more = evs.length > 3 ? `<span class="more">+${evs.length - 3}</span>` : "";
-      const marks = (tds.length ? `<span class="mark">${tds.filter((x) => x.done).length}/${tds.length}</span>` : "") +
-        (di && (di.text || di.mood) ? '<span class="mark pen" title="일기 있음">일기</span>' : "");
-      return `<button class="${cls}" data-act="pick" data-date="${date}" aria-pressed="${date === S.sel}" aria-label="${U.fmtDate(date)}${hol ? ", " + esc(hol) : ""}, 일정 ${evs.length}개">
+      const list = CAT_ORDER.filter((c) => c !== "todo" && !S.hide[c]).flatMap((c) => evs.filter((e) => catOf(e) === c).map((e) => [c, e.title, false]))
+        .concat(S.hide.todo ? [] : tds.map((x) => ["todo", x.title, x.done]));
+      const chips = list.slice(0, 3).map(([c, title, done]) => `<span class="chip c-${c}${done ? " done" : ""}">${esc(title)}</span>`).join("");
+      const more = list.length > 3 ? `<span class="more">+${list.length - 3}</span>` : "";
+      const marks = di && (di.text || di.mood) ? '<span class="mark pen" title="일기 있음">일기</span>' : "";
+      return `<button class="${cls}" data-act="pick" data-date="${date}" aria-pressed="${date === S.sel}" aria-label="${U.fmtDate(date)}${hol ? ", " + esc(hol) : ""}, 일정 ${evs.length}개, 할 일 ${tds.length}개">
         <span class="top"><span class="num">${d.getDate()}</span>${hol ? `<span class="hol">${esc(hol)}</span>` : ""}</span>
         <span class="chips">${chips}${more}</span><span class="marks">${marks}</span></button>`;
     }).join("");
@@ -477,8 +507,9 @@
             <h1>${y}년 ${m}월</h1>
             <button class="ibtn" data-act="month" data-v="1" aria-label="다음 달">›</button>
             <button class="btn sm" data-act="month-today">오늘</button></div>
-          ${mob ? "" : `<div class="tools"><div class="gbox">${gStatusHtml()}</div>${seg("weekstart", [[0, "일요일 시작"], [1, "월요일 시작"]], ST.weekStart, "sm")}</div>`}
+          ${mob ? "" : `<div class="tools"><button class="btn sm" data-act="bulk-open" data-date="${S.sel}">묶어서 추가</button><div class="gbox">${gStatusHtml()}</div>${seg("weekstart", [[0, "일요일 시작"], [1, "월요일 시작"]], ST.weekStart, "sm")}</div>`}
         </header>
+        ${legendHtml(y, m)}
         <div class="grid" style="--rows:${grid.length / 7}">
           ${dows.map((dw) => `<div class="dow ${dw === 0 ? "sun" : dw === 6 ? "sat" : ""}">${U.DOW[dw]}</div>`).join("")}
           ${cells}
@@ -490,6 +521,25 @@
         ${dayBlocks(S.sel)}
         ${diaryBlock(S.sel)}
       </div></aside>`}</div>`;
+  }
+  /** 달 요약 겸 범례. 누르면 그 종류를 달력에서 숨기거나 다시 보인다 */
+  function legendHtml(y, m) {
+    const days = new Date(y, m, 0).getDate();
+    let imp = 0, norm = 0, money = 0, moneyN = 0, td = 0, tdDone = 0;
+    for (let i = 1; i <= days; i++) {
+      const d = `${y}-${U.pad(m)}-${U.pad(i)}`;
+      eventsOn(d).forEach((e) => {
+        if (e.date !== d) return;
+        const c = catOf(e);
+        if (c === "important") imp++;
+        else if (c === "money") { moneyN++; money += Number(e.amount) || 0; }
+        else norm++;
+      });
+      todosOn(d).forEach((x) => { td++; if (x.done) tdDone++; });
+    }
+    const label = { important: `중요 ${imp}`, todo: `할 일 ${tdDone}/${td}`, money: money ? `금액 ${U.won(money)}` : `금액 ${moneyN}`, normal: `일정 ${norm}` };
+    return `<div class="legend" role="group" aria-label="이번 달 요약, 누르면 달력에서 숨기기">${CAT_ORDER.map((c) =>
+      `<button type="button" class="lg c-${c} ${S.hide[c] ? "off" : ""}" data-act="cat-filter" data-v="${c}" aria-pressed="${!S.hide[c]}"><i></i>${label[c]}</button>`).join("")}</div>`;
   }
   function diaryBlock(date) {
     const di = diaryOn(date);
@@ -721,7 +771,7 @@
   function newEvent(date, patch) {
     return Object.assign({
       id: U.uid(), title: "", date, endDate: date, allDay: true, start: "09:00", end: "10:00",
-      color: COLORS[{ spring: 0, summer: 4, autumn: 1, winter: 5 }[season()]],
+      cat: "normal", amount: null, grp: null,
       alarm: "", place: "", memo: "", target: ST.gcal && ST.gcalDefault && G.ready() ? "google" : "local"
     }, patch || {});
   }
@@ -743,6 +793,9 @@
     e.start = v("start") || e.start;
     e.end = v("end") || e.end;
     e.alarm = v("alarm");
+    const c = f.querySelector('input[name="evcat"]:checked');
+    if (c) e.cat = c.value;
+    e.amount = e.cat === "money" ? amountOf(v("amount")) : null;
     e.place = v("place");
     e.memo = v("memo");
     if (f.elements.target) e.target = f.elements.target.value;
@@ -751,7 +804,7 @@
     const sh = S.sheet, e = sh.ev;
     const canG = ST.gcal && G.ready();
     return `<div class="sheet-back" data-act="sheet-back"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
-      <form id="ev-form" data-form="event" class="${e.allDay ? "allday" : ""}">
+      <form id="ev-form" data-form="event" class="${e.allDay ? "allday" : ""} cat-${catOf(e)}">
         <header><h2 id="sheet-title">${sh.isNew ? "새 일정" : "일정 수정"}</h2>${e.g ? '<span class="badge g">구글 캘린더</span>' : ""}</header>
         <label class="f"><span>제목</span><input id="ev-title" name="title" type="text" maxlength="200" value="${esc(e.title)}" placeholder="무슨 일정인가요?"></label>
         <label class="check"><input id="ev-allday" name="allDay" type="checkbox" ${e.allDay ? "checked" : ""} data-on="ev-allday"><span>하루 종일</span></label>
@@ -759,8 +812,8 @@
           <label class="f timeonly"><span>시작 시간</span><input id="ev-start" name="start" type="time" value="${e.start || "09:00"}"></label></div>
         <div class="row2"><label class="f"><span>끝 날짜</span><input id="ev-enddate" name="endDate" type="date" value="${e.endDate || e.date}"></label>
           <label class="f timeonly"><span>끝 시간</span><input id="ev-end" name="end" type="time" value="${e.end || "10:00"}"></label></div>
-        <div class="f"><span>색</span><div class="swatches">${COLORS.map((c) =>
-          `<button type="button" class="sw ${c === e.color ? "on" : ""}" style="--c:${c}" data-act="ev-color" data-v="${c}" aria-label="색 ${c}" aria-pressed="${c === e.color}"></button>`).join("")}</div></div>
+        <div class="f"><span>종류</span>${catPills("evcat", catOf(e), false, "ev-cat")}</div>
+        <label class="f moneyonly"><span>금액(원)</span><input id="ev-amount" name="amount" type="text" inputmode="numeric" autocomplete="off" value="${e.amount ? Number(e.amount).toLocaleString("ko-KR") : ""}" placeholder="예: 13,500"></label>
         <label class="f"><span>알림</span><select id="ev-alarm" name="alarm">${ALARM_OPTS.map(([v, l]) =>
           `<option value="${v}" ${String(e.alarm == null ? "" : e.alarm) === v ? "selected" : ""}>${l}</option>`).join("")}</select>
           <small>하루 종일 일정은 오전 9시를 기준으로 알려요.</small></label>
@@ -769,11 +822,12 @@
         ${sh.isNew && canG ? `<div class="f"><span>저장할 곳</span><div class="radios">
           <label><input type="radio" name="target" value="local" id="ev-t-local" ${e.target !== "google" ? "checked" : ""}><span>이 앱</span></label>
           <label><input type="radio" name="target" value="google" id="ev-t-google" ${e.target === "google" ? "checked" : ""}><span>구글 캘린더</span></label></div></div>` : ""}
+        ${!e.g && e.grp && ST.groups && ST.groups[e.grp] ? '<p class="hint">묶어서 추가한 일정이에요. 삭제할 때 묶음 전체를 한 번에 지울 수 있어요.</p>' : ""}
         ${e.g && e.recurring ? '<p class="hint">반복 일정이에요. 여기서 바꾸면 이 날짜의 일정만 바뀝니다.</p>' : ""}
         ${e.g && e.link ? `<p><a class="link" href="${esc(e.link)}" target="_blank" rel="noopener">구글 캘린더에서 열기</a></p>` : ""}
         ${sh.err ? `<p class="errmsg" role="alert">${esc(sh.err)}</p>` : ""}
         <footer>${sh.isNew ? "" : sh.del
-          ? `<button type="button" class="btn danger" data-act="ev-del-yes" ${sh.busy ? "disabled" : ""}>${e.g ? "구글 캘린더에서도 삭제" : "정말 삭제"}</button>`
+          ? `<button type="button" class="btn danger" data-act="ev-del-yes" ${sh.busy ? "disabled" : ""}>${e.g ? "구글 캘린더에서도 삭제" : !e.g && e.grp && ST.groups && ST.groups[e.grp] ? "이 일정만 삭제" : "정말 삭제"}</button>${!e.g && e.grp && ST.groups && ST.groups[e.grp] ? '<button type="button" class="btn danger ghost" data-act="ev-del-grp">묶음 전체 삭제</button>' : ""}`
           : '<button type="button" class="btn ghost danger" data-act="ev-del">삭제</button>'}
           <span class="sp"></span><button type="button" class="btn ghost" data-act="sheet-close">취소</button>
           <button type="submit" class="btn primary" ${sh.busy ? "disabled" : ""}>${sh.busy ? "저장 중…" : "저장"}</button></footer>
@@ -803,6 +857,7 @@
       <header><h2 id="sheet-title">메뉴</h2><span class="sp"></span><button class="x" data-act="sheet-close" aria-label="닫기">×</button></header>
       <div class="mlist">
         <button class="mrow" data-act="menu-today">오늘로 이동</button>
+        <button class="mrow" data-act="bulk-open" data-date="${S.sel}">묶어서 일정 추가</button>
         ${AI.usable ? `<button class="mrow" data-act="ai-open" data-date="${U.today()}">AI 일정 입력</button>` : ""}
         <div class="prow"><div><b>한 주의 시작</b></div>${seg("weekstart", [[0, "일요일"], [1, "월요일"]], ST.weekStart)}</div>
         ${G.available() ? `<div class="prow"><div><b>구글 캘린더</b></div><div class="gbox">${gStatusHtml()}</div></div>` : ""}
@@ -819,7 +874,7 @@
         <div class="btnrow"><button class="btn primary" data-act="tab" data-v="prefs">설정에서 키 넣기</button></div></div></div>`;
     }
     const items = sh.items;
-    const line = (it) => `${it.kind === "todo" ? "할 일" : "일정"} · ${U.fmtShort(it.date)}${it.endDate > it.date ? " ~ " + U.fmtShort(it.endDate) : ""}${it.allDay ? "" : " " + U.fmtTime(it.start) + (it.end ? " – " + U.fmtTime(it.end) : "")}${it.place ? " · " + esc(it.place) : ""}`;
+    const line = (it) => `${CAT[it.cat].name}${it.amount ? " " + U.won(it.amount) : ""} · ${U.fmtShort(it.date)}${it.endDate > it.date ? " ~ " + U.fmtShort(it.endDate) : ""}${it.allDay ? "" : " " + U.fmtTime(it.start) + (it.end ? " – " + U.fmtTime(it.end) : "")}${it.place ? " · " + esc(it.place) : ""}`;
     return `${head}
       <form data-form="ai-run"><label class="f"><span>문장으로 적어 주세요</span>
         <textarea id="ai-text" name="text" rows="3" maxlength="1000" placeholder="예: 다음 주 화요일 오후 3시 교수님 미팅, 금요일까지 논문 제출">${esc(sh.text)}</textarea></label>
@@ -832,7 +887,145 @@
           <div class="btnrow"><button class="btn primary" data-act="ai-add">고른 항목 추가</button></div>`}
       </div></div>`;
   }
-  const SHEETS = { event: sheetEvent, export: sheetExport, day: sheetDay, menu: sheetMenu, ai: sheetAi };
+  /* ---------- 묶어서 추가 ---------- */
+  function bulkCal(sh) {
+    const [y, m] = sh.ym.split("-").map(Number);
+    const grid = U.monthGrid(y, m - 1, ST.weekStart);
+    const dows = Array.from({ length: 7 }, (_, i) => (ST.weekStart + i) % 7);
+    const picked = new Set(sh.dates);
+    return `<div class="bnav"><button type="button" class="ibtn" data-act="bulk-month" data-v="-1" aria-label="이전 달">‹</button>
+        <b>${y}년 ${m}월</b><button type="button" class="ibtn" data-act="bulk-month" data-v="1" aria-label="다음 달">›</button></div>
+      <div class="bcal">${dows.map((dw) => `<button type="button" class="bdow ${dw === 0 ? "sun" : dw === 6 ? "sat" : ""}" data-act="bulk-dow" data-v="${dw}" title="이 달의 ${U.DOW[dw]}요일 모두 고르기">${U.DOW[dw]}</button>`).join("")}
+      ${grid.map((d) => {
+        if (d.slice(0, 7) !== sh.ym) return '<span class="bd pad" aria-hidden="true"></span>';
+        const dw = parse(d).getDay(), hol = U.holiday(d);
+        return `<button type="button" class="bd ${picked.has(d) ? "on" : ""} ${dw === 0 || hol ? "sun" : dw === 6 ? "sat" : ""}" data-act="bulk-day" data-date="${d}" aria-pressed="${picked.has(d)}" aria-label="${U.fmtDate(d)}">${parse(d).getDate()}</button>`;
+      }).join("")}</div>
+      <div class="btnrow"><span class="hint">요일 글자를 누르면 이 달의 그 요일을 모두 고릅니다.</span>${sh.dates.length ? '<button type="button" class="btn sm ghost" data-act="bulk-clear">선택 지우기</button>' : ""}</div>`;
+  }
+  function bulkTarget(sh) {
+    if (!(ST.gcal && G.ready())) return "";
+    return `<div class="f"><span>일정을 저장할 곳 <small>(할 일은 이 앱에 저장)</small></span><div class="radios">
+      <label><input type="radio" name="btarget" value="local" id="b-t-local" ${sh.target !== "google" ? "checked" : ""}><span>이 앱</span></label>
+      <label><input type="radio" name="btarget" value="google" id="b-t-google" ${sh.target === "google" ? "checked" : ""}><span>구글 캘린더</span></label></div></div>`;
+  }
+  function sheetBulk() {
+    const sh = S.sheet;
+    const head = `<div class="sheet-back ${mobile() ? "bottom" : ""}" data-act="sheet-back"><div class="sheet day bulk" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <header><h2 id="sheet-title">묶어서 일정 추가</h2><span class="sp"></span><button class="x" data-act="sheet-close" aria-label="닫기">×</button></header>
+      ${seg("bulk-mode", [["dates", "같은 일정 여러 날짜"], ["lines", "여러 줄로 입력"]], sh.mode)}`;
+    const err = sh.err ? `<p class="errmsg" role="alert">${esc(sh.err)}</p>` : "";
+    if (sh.mode === "dates") {
+      const n = sh.dates.length;
+      return `${head}<form id="bulk-form" data-form="bulk-dates" class="bform cat-${sh.cat} ${sh.allDay ? "allday" : ""}">
+        <label class="f"><span>제목</span><input id="b-title" name="title" type="text" maxlength="200" autocomplete="off" value="${esc(sh.title)}" placeholder="예: 아르바이트, 운동, 관리비"></label>
+        <div class="f"><span>종류</span>${catPills("bcat", sh.cat, true, "b-cat")}</div>
+        <label class="f moneyonly"><span>금액(원)</span><input id="b-amount" name="amount" type="text" inputmode="numeric" autocomplete="off" value="${esc(sh.amountText)}" placeholder="예: 13,500"></label>
+        <label class="check notodo"><input id="b-allday" name="allDay" type="checkbox" ${sh.allDay ? "checked" : ""} data-on="b-allday"><span>하루 종일</span></label>
+        <div class="row2 timeonly notodo"><label class="f"><span>시작 시간</span><input id="b-start" name="start" type="time" value="${sh.start}"></label>
+          <label class="f"><span>끝 시간</span><input id="b-end" name="end" type="time" value="${sh.end}"></label></div>
+        <div class="f"><span>날짜 <b class="count">${n}개 고름</b></span>${bulkCal(sh)}</div>
+        ${sh.cat === "todo" ? "" : bulkTarget(sh)}
+        ${err}
+        <div class="btnrow"><button class="btn primary" type="submit" ${sh.busy || !n ? "disabled" : ""}>${sh.busy ? "추가하는 중…" : n ? `${n}개 날짜에 추가` : "날짜를 골라 주세요"}</button></div>
+      </form></div></div>`;
+    }
+    const items = sh.items;
+    const on = items ? items.filter((x) => x.on).length : 0;
+    const line = (it) => `${CAT[it.cat].name}${it.amount ? " " + U.won(it.amount) : ""} · ${U.fmtShort(it.date)}${it.hadDate ? "" : " (날짜 없음)"}${it.allDay ? "" : " " + U.fmtTime(it.start) + (it.end ? " – " + U.fmtTime(it.end) : "")}`;
+    return `${head}<form id="bulk-form" data-form="bulk-lines" class="bform">
+        <label class="f"><span>한 줄에 하나씩 적어 주세요</span>
+          <textarea id="b-lines" name="lines" rows="6" maxlength="5000" placeholder="12/3 오후 3시 교수님 미팅&#10;12/5 넷플릭스 13,500원&#10;[중요] 12/10 논문 마감&#10;[할일] 내일 장보기">${esc(sh.text)}</textarea></label>
+        <details class="guide"><summary>쓰는 법</summary><ul>
+          <li>날짜: 12/3, 12월 3일, 3일, 내일, 다음 주 화요일</li>
+          <li>시간: 오후 3시, 15:30, 15:00~16:00</li>
+          <li>종류: 줄 앞에 [중요] [할일] [금액]. 끝에 ○○원이 있으면 금액으로 넣어요.</li>
+          <li>날짜가 없는 줄은 ${U.fmtShort(sh.date)}에 들어가요.</li></ul></details>
+        <div class="btnrow"><button class="btn" type="submit">미리 보기</button></div></form>
+      ${err}
+      ${!items ? "" : !items.length ? '<p class="empty">읽을 수 있는 줄이 없어요. 쓰는 법을 확인해 주세요.</p>'
+        : `<ul class="ailist">${items.map((it, i) => `<li><label><input type="checkbox" name="b-item" value="${i}" id="b-item-${i}" ${it.on ? "checked" : ""}>
+            <span class="ai-main"><b><i class="dot" style="--c:${CAT[it.cat].bar}"></i>${esc(it.title)}</b><small>${line(it)}</small></span></label></li>`).join("")}</ul>
+          ${items.some((x) => x.cat !== "todo") ? bulkTarget(sh) : ""}
+          <div class="btnrow"><button class="btn primary" data-act="bulk-add-lines" ${sh.busy ? "disabled" : ""}>${sh.busy ? "추가하는 중…" : `고른 ${on}개 추가`}</button></div>`}
+      </div></div>`;
+  }
+  function readBulkForm() {
+    const sh = S.sheet, f = $("#bulk-form");
+    if (!sh || sh.type !== "bulk" || !f) return;
+    const v = (n) => (f.elements[n] ? f.elements[n].value : null);
+    if (sh.mode === "dates") {
+      sh.title = v("title");
+      const c = f.querySelector('input[name="bcat"]:checked');
+      if (c) sh.cat = c.value;
+      sh.amountText = v("amount") || "";
+      if (f.elements.allDay) sh.allDay = f.elements.allDay.checked;
+      sh.start = v("start") || sh.start;
+      sh.end = v("end") || sh.end;
+    } else {
+      sh.text = v("lines");
+      if (sh.items) $$('input[name="b-item"]').forEach((x) => { const it = sh.items[Number(x.value)]; if (it) it.on = x.checked; });
+    }
+    const t = $('input[name="btarget"]:checked');
+    if (t) sh.target = t.value;
+  }
+  /** 여러 항목을 한 묶음으로 추가한다. 이 앱에 넣은 항목이 2개 이상이면 묶음으로 기억해 한 번에 지울 수 있다 */
+  async function addBatch(items, target) {
+    if (!(await ensure(Array.from(new Set(items.map((it) => monthKey(it.date))))))) return null;
+    const toG = target === "google" && ST.gcal && G.ready();
+    const local = items.filter((it) => it.cat === "todo" || !toG), remote = items.filter((it) => it.cat !== "todo" && toG);
+    const grp = local.length > 1 ? "g" + U.uid() : null;
+    const evOf = (it) => newEvent(it.date, {
+      title: it.title, cat: it.cat, amount: it.cat === "money" ? it.amount : null, endDate: it.endDate || it.date,
+      allDay: !!it.allDay, start: it.start || "09:00", end: it.end || (it.start ? U.addMinutes(it.start, 60) : "10:00"),
+      place: it.place || "", grp, target: "local"
+    });
+    if (grp) { ST.groups = ST.groups || {}; ST.groups[grp] = { title: local[0].title, months: Array.from(new Set(local.map((it) => monthKey(it.date)))) }; Store.saveSettings(); }
+    local.forEach((it) => {
+      if (it.cat === "todo") {
+        const id = U.uid();
+        mdata(monthKey(it.date)).todos[id] = { id, title: it.title, date: it.date, done: false, grp };
+        Store.saveMonth(monthKey(it.date));
+      } else saveLocalEvent(evOf(it), null);
+    });
+    let gOk = 0, gErr = null;
+    for (const it of remote) {
+      try {
+        const ev = evOf(it);
+        const gid = await G.create(ev);
+        if (gid) setGmeta(it.date, gid, { cat: it.cat, amount: ev.amount, alarm: "" });
+        gOk++;
+      } catch (e) { gErr = e; break; }
+    }
+    if (remote.length) { S.gRange = ""; loadG(true); }
+    return { local: local.length, gOk, gTotal: remote.length, gErr };
+  }
+  function batchMessage(r) {
+    if (!r.gTotal) return `${r.local}개를 추가했어요.`;
+    if (!r.gErr) return `${r.local ? r.local + "개는 이 앱에, " : ""}${r.gOk}개는 구글 캘린더에 추가했어요.`;
+    return `구글 캘린더에 ${r.gTotal}개 중 ${r.gOk}개만 저장했어요. ${G.ambiguous(r.gErr) ? "나머지는 반영 여부를 확인하지 못했으니 새로고침해 확인해 주세요." : G.message(r.gErr)}`;
+  }
+  async function finishBatch(items, target) {
+    const sh = S.sheet;
+    sh.busy = true;
+    sh.err = null;
+    renderSheet();
+    const r = await addBatch(items, target);
+    if (!r) { sh.busy = false; renderSheet(); return; }
+    if (r.gErr) {
+      sh.busy = false;
+      sh.err = batchMessage(r);
+      renderSheet();
+      dataChanged();
+      return;
+    }
+    S.sheet = null;
+    renderSheet();
+    toast(batchMessage(r), 4200);
+    load();
+  }
+
+  const SHEETS = { event: sheetEvent, export: sheetExport, day: sheetDay, menu: sheetMenu, ai: sheetAi, bulk: sheetBulk };
   const liveSheet = () => S.sheet && (S.sheet.type === "day" || S.sheet.type === "menu");
   function renderSheet() {
     const root = $("#sheet-root");
@@ -847,8 +1040,11 @@
   }
 
   function saveLocalEvent(e, orig) {
-    const rec = { id: e.id, title: e.title, date: e.date, endDate: e.endDate, allDay: !!e.allDay, start: e.start, end: e.end, color: col(e.color), alarm: e.alarm, place: e.place, memo: e.memo };
+    const cat = catOf(e);
+    const rec = { id: e.id, title: e.title, date: e.date, endDate: e.endDate, allDay: !!e.allDay, start: e.start, end: e.end, cat, amount: cat === "money" ? amountOf(e.amount) : null, grp: e.grp || null, alarm: e.alarm, place: e.place, memo: e.memo };
     const mk = monthKey(e.date);
+    const reg = rec.grp && ST.groups && ST.groups[rec.grp];
+    if (reg && !reg.months.includes(mk)) { reg.months.push(mk); Store.saveSettings(); }
     if (orig && monthKey(orig.date) !== mk) {
       const om = mdata(monthKey(orig.date));
       if (om) { delete om.events[e.id]; Store.saveMonth(monthKey(orig.date)); }
@@ -885,7 +1081,7 @@
         const hit = G.eventsOn(e.date).find((x) => x.title === e.title && x.allDay === !!e.allDay && (e.allDay || x.start === e.start));
         gid = hit && hit.gid;
       }
-      if (gid) setGmeta(e.date, gid, { color: col(e.color), alarm: e.alarm }, sh.isNew ? null : sh.orig.date);
+      if (gid) setGmeta(e.date, gid, { cat: catOf(e), amount: e.amount, alarm: e.alarm }, sh.isNew ? null : sh.orig.date);
       afterEventSaved(e, sh.isNew ? "구글 캘린더에 저장했어요." : "구글 캘린더 일정을 고쳤어요.");
     } catch (err) {
       sh.busy = false;
@@ -1181,14 +1377,21 @@
     if (S.tab !== tab || fresh) S.keepSkip = true;
     S.tab = tab;
     if (tab !== "home") { S.edit = false; S.selW = null; }
-    if (liveSheet() || (S.sheet && S.sheet.type === "ai")) { S.sheet = null; renderSheet(); }
+    if (liveSheet() || (S.sheet && (S.sheet.type === "ai" || S.sheet.type === "bulk"))) { S.sheet = null; renderSheet(); }
     if (location.hash.slice(1) !== tab) { try { location.hash = tab; } catch (e) { /* 주소를 바꿀 수 없어도 화면은 바뀐다 */ } }
     load();
   }
 
   /* ---------- 동작 ---------- */
   const SEG = {
-    quick(v) { S.quickType = v; render(); const q = $("#quick-input"); if (q) q.focus(); },
+    quick(v) {
+      S.quickType = CAT[v] ? v : "normal";
+      if (liveSheet()) renderSheet();
+      render();
+      const q = $("#quick-input");
+      if (q) q.focus();
+    },
+    "bulk-mode"(v) { readBulkForm(); S.sheet.mode = v; S.sheet.err = null; renderSheet(); },
     weekstart(v) { ST.weekStart = Number(v) ? 1 : 0; Store.saveSettings(); S.gRange = ""; load(); },
     season(v) { ST.season = v; Store.saveSettings(); render(); },
     gdefault(v) { ST.gcalDefault = v === "1"; Store.saveSettings(); render(); },
@@ -1223,7 +1426,63 @@
       const e = eventsOn(el.dataset.date).find((x) => x.id === el.dataset.id);
       if (e) openEvent(e, false);
     },
-    "ev-color"(el) { readEventForm(); S.sheet.ev.color = el.dataset.v; renderSheet(); },
+    "cat-filter"(el) { S.hide[el.dataset.v] = !S.hide[el.dataset.v]; render(); },
+    "bulk-open"(el) {
+      const date = el.dataset.date || S.sel || U.today();
+      S.sheet = {
+        type: "bulk", mode: "dates", date, ym: date.slice(0, 7), dates: [date], title: "", cat: "normal", amountText: "",
+        allDay: true, start: "09:00", end: "10:00", target: ST.gcal && ST.gcalDefault && G.ready() ? "google" : "local",
+        text: "", items: null, busy: false, err: null
+      };
+      renderSheet();
+    },
+    "bulk-day"(el) {
+      readBulkForm();
+      const sh = S.sheet, d = el.dataset.date;
+      sh.dates = sh.dates.includes(d) ? sh.dates.filter((x) => x !== d) : sh.dates.concat([d]).sort();
+      renderSheet();
+    },
+    "bulk-month"(el) { readBulkForm(); S.sheet.ym = shiftMonth(S.sheet.ym, Number(el.dataset.v)); renderSheet(); },
+    "bulk-dow"(el) {
+      readBulkForm();
+      const sh = S.sheet, dw = Number(el.dataset.v);
+      const [y, m] = sh.ym.split("-").map(Number);
+      const days = [];
+      for (let i = 1; i <= new Date(y, m, 0).getDate(); i++) {
+        const d = `${sh.ym}-${U.pad(i)}`;
+        if (parse(d).getDay() === dw) days.push(d);
+      }
+      const all = days.every((d) => sh.dates.includes(d));
+      sh.dates = all ? sh.dates.filter((d) => !days.includes(d)) : Array.from(new Set(sh.dates.concat(days))).sort();
+      renderSheet();
+    },
+    "bulk-clear"() { readBulkForm(); S.sheet.dates = []; renderSheet(); },
+    "bulk-add-lines"() {
+      readBulkForm();
+      const sh = S.sheet;
+      if (!sh || !sh.items || sh.busy) return;
+      const picked = sh.items.filter((x) => x.on);
+      if (!picked.length) { sh.err = "추가할 줄을 골라 주세요."; renderSheet(); return; }
+      finishBatch(picked, sh.target);
+    },
+    async "ev-del-grp"() {
+      const sh = S.sheet, grp = sh.orig.grp, reg = ST.groups && ST.groups[grp];
+      if (!reg) return;
+      if (!(await ensure(reg.months))) return;
+      let n = 0;
+      reg.months.forEach((k) => {
+        const m = mdata(k);
+        if (!m) return;
+        for (const id in m.events) if (m.events[id].grp === grp) { delete m.events[id]; n++; }
+        for (const id in m.todos) if (m.todos[id].grp === grp) { delete m.todos[id]; n++; }
+        Store.saveMonth(k);
+      });
+      delete ST.groups[grp];
+      Store.saveSettings();
+      closeSheet();
+      toast(`묶음 ${n}개를 지웠어요.`);
+      dataChanged();
+    },
     "ev-del"() { readEventForm(); S.sheet.del = true; renderSheet(); },
     "ev-del-yes"() { deleteEvent(); },
     "sheet-close"() { closeSheet(); },
@@ -1242,26 +1501,10 @@
     },
     async "ai-add"() {
       const sh = S.sheet;
-      if (!sh || sh.type !== "ai" || !sh.items) return;
+      if (!sh || sh.type !== "ai" || !sh.items || sh.busy) return;
       const picked = $$('input[name="ai-item"]:checked').map((x) => sh.items[Number(x.value)]).filter(Boolean);
       if (!picked.length) { toast("추가할 항목을 골라 주세요."); return; }
-      if (!(await ensure(Array.from(new Set(picked.map((p) => monthKey(p.date))))))) return;
-      picked.forEach((it) => {
-        if (it.kind === "todo") {
-          const id = U.uid();
-          mdata(monthKey(it.date)).todos[id] = { id, title: it.title, date: it.date, done: false };
-          Store.saveMonth(monthKey(it.date));
-        } else {
-          saveLocalEvent(newEvent(it.date, {
-            title: it.title, endDate: it.endDate, allDay: it.allDay, start: it.start || "09:00",
-            end: it.end || (it.start ? U.addMinutes(it.start, 60) : "10:00"), place: it.place, target: "local"
-          }), null);
-        }
-      });
-      S.sheet = null;
-      renderSheet();
-      toast(`${picked.length}개를 추가했어요.`);
-      load();
+      finishBatch(picked, "local");
     },
     async "ai-diary"(el) {
       const kind = el.dataset.v, date = S.diaryDate;
@@ -1441,6 +1684,12 @@
       if (t) { t.done = el.checked; Store.saveMonth(monthKey(el.dataset.date)); dataChanged(); }
     },
     "ev-allday"(el) { $("#ev-form").classList.toggle("allday", el.checked); },
+    "ev-cat"(el) {
+      const f = $("#ev-form");
+      CAT_ORDER.forEach((c) => f.classList.toggle("cat-" + c, c === el.value));
+    },
+    "b-cat"() { readBulkForm(); renderSheet(); },
+    "b-allday"(el) { $("#bulk-form").classList.toggle("allday", el.checked); },
     "diary-input"(el) { setDiary(S.diaryDate, { text: el.value }); },
     "diary-jump"(el) { if (el.value) { S.diaryDate = el.value; go("diary", true); } },
     async "diary-photo"(el) {
@@ -1515,17 +1764,22 @@
       if (!text) { input.focus(); return; }
       if (!(await ensure([monthKey(date)]))) return;
       input.value = "";
-      if (S.quickType === "todo") {
+      const type = CAT[S.quickType] ? S.quickType : "normal";
+      if (type === "todo") {
         const id = U.uid();
         mdata(monthKey(date)).todos[id] = { id, title: text, date, done: false };
         Store.saveMonth(monthKey(date));
         dataChanged();
       } else {
-        const q = U.parseQuick(text);
-        const ev = newEvent(date, q.time ? { title: q.title, allDay: false, start: q.time, end: U.addMinutes(q.time, 60) } : { title: q.title });
+        let title = text, amount = null;
+        if (type === "money") { const p = U.parseAmount(text); title = p.title; amount = p.amount; }
+        const q = U.parseQuick(title);
+        const ev = newEvent(date, Object.assign({ title: q.title, cat: type, amount },
+          q.time ? { allDay: false, start: q.time, end: U.addMinutes(q.time, 60) } : {}));
         if (ev.target === "google") {
           try {
-            await G.create(ev);
+            const gid = await G.create(ev);
+            if (gid) setGmeta(date, gid, { cat: type, amount, alarm: "" });
             S.gRange = "";
             toast("구글 캘린더에 저장했어요.");
             await loadG(true);
@@ -1541,6 +1795,32 @@
       if (q2) q2.focus();
     },
     event() { submitEvent(); },
+    "bulk-dates"() {
+      readBulkForm();
+      const sh = S.sheet;
+      if (!sh || sh.busy) return;
+      const title = (sh.title || "").trim();
+      if (!title) { sh.err = "제목을 적어 주세요."; renderSheet(); $("#b-title").focus(); return; }
+      if (!sh.dates.length) { sh.err = "날짜를 하나 이상 골라 주세요."; renderSheet(); return; }
+      if (sh.dates.length > 62) { sh.err = "한 번에 62개 날짜까지 추가할 수 있어요."; renderSheet(); return; }
+      const timed = sh.cat !== "todo" && !sh.allDay;
+      let end = sh.end;
+      if (timed && (!end || end <= sh.start)) end = U.addMinutes(sh.start, 60);
+      const items = sh.dates.map((date) => ({
+        cat: sh.cat, title, date, allDay: !timed, start: timed ? sh.start : "", end: timed ? end : "",
+        amount: sh.cat === "money" ? amountOf(sh.amountText) : null
+      }));
+      finishBatch(items, sh.target);
+    },
+    "bulk-lines"() {
+      readBulkForm();
+      const sh = S.sheet;
+      const lines = String(sh.text || "").split(/\n/).map((l) => l.trim()).filter(Boolean).slice(0, 100);
+      if (!lines.length) { sh.err = "한 줄 이상 적어 주세요."; sh.items = null; renderSheet(); return; }
+      sh.items = lines.map((l) => U.parseLine(l, sh.date)).filter(Boolean).map((it) => Object.assign(it, { on: true }));
+      sh.err = null;
+      renderSheet();
+    },
     async "gemini-key"(form) {
       const key = form.elements.key.value.trim();
       if (!key) { form.elements.key.focus(); return; }

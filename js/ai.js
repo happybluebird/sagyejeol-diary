@@ -108,14 +108,15 @@ const AI = (() => {
         items: {
           type: "OBJECT",
           properties: {
-            kind: { type: "STRING", enum: ["event", "todo"] },
+            kind: { type: "STRING", enum: ["event", "important", "todo", "money"] },
             title: { type: "STRING" },
             date: { type: "STRING" },
             endDate: { type: "STRING" },
             allDay: { type: "BOOLEAN" },
             start: { type: "STRING" },
             end: { type: "STRING" },
-            place: { type: "STRING" }
+            place: { type: "STRING" },
+            amount: { type: "NUMBER" }
           },
           required: ["kind", "title", "date", "allDay"]
         }
@@ -138,7 +139,9 @@ const AI = (() => {
       `오늘은 ${today} ${U.DOW[U.parse(today).getDay()]}요일이고 시간대는 한국 표준시다. 사용자가 보고 있는 날짜는 ${base}이다.`,
       `앞으로 4주의 날짜와 요일: ${days}.`,
       "규칙:",
-      "- 시간이 정해진 약속·모임·수업은 kind를 event로, 해야 할 일·마감·준비물은 todo로 한다.",
+      "- kind는 네 가지다. 시험·면접·발표처럼 놓치면 안 되거나 사용자가 중요하다고 한 일은 important,",
+      "  결제·구독·납부·송금·월세처럼 돈이 오가는 일은 money, 해야 할 일·준비물은 todo, 나머지 약속·모임·수업은 event.",
+      "- money는 문장에 금액이 있으면 amount에 원 단위 숫자로 넣는다. 금액이 없으면 amount를 넣지 않는다.",
       "- date와 endDate는 YYYY-MM-DD, start와 end는 24시간 HH:MM으로 쓴다.",
       "- 시간이 없으면 allDay를 true로 하고 start와 end를 넣지 않는다. 끝나는 시간이 없으면 end를 넣지 않는다.",
       "- '~까지'로 적힌 마감은 그 날짜의 todo로 한다.",
@@ -151,8 +154,10 @@ const AI = (() => {
     return list.slice(0, 20).map((x) => {
       if (!x || typeof x.title !== "string" || !x.title.trim() || !validDate(x.date)) return null;
       const timed = !x.allDay && validTime(x.start);
+      const cat = { important: "important", todo: "todo", money: "money" }[x.kind] || "normal";
+      const amount = cat === "money" && Number(x.amount) > 0 ? Math.round(Number(x.amount)) : null;
       return {
-        kind: x.kind === "todo" ? "todo" : "event",
+        cat, amount,
         title: x.title.trim().slice(0, 200),
         date: x.date,
         endDate: validDate(x.endDate) && x.endDate >= x.date ? x.endDate : x.date,

@@ -110,6 +110,80 @@ const U = (() => {
     }
     return { time: null, title: s };
   }
+  const toNum = (s) => Number(String(s).replace(/,/g, ""));
+  /** "넷플릭스 13,500원", "관리비 · 50000"처럼 끝에 붙은 금액을 떼어 낸다 */
+  function parseAmount(text) {
+    const s = String(text).trim();
+    let m = s.match(/^(.*?)[\s·:]*₩?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*(원)?$/);
+    if (m && m[1].trim() && (m[3] || m[2].includes(",") || toNum(m[2]) >= 100)) {
+      return { title: m[1].trim().replace(/[\s·:-]+$/, ""), amount: toNum(m[2]) };
+    }
+    m = s.match(/^₩?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*원\s+(.+)$/);
+    if (m) return { title: m[2].trim(), amount: toNum(m[1]) };
+    return { title: s, amount: null };
+  }
+  function makeDate(y, m, d) {
+    const dt = new Date(y, m - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d ? ymd(dt) : null;
+  }
+  /**
+   * 여러 줄 입력의 한 줄을 읽는다. 앞에 [중요]·[할일]·[금액] 태그와 날짜(12/3, 12월 3일, 3일, 내일, 다음 주 화요일)를 붙일 수 있다.
+   * 날짜가 없으면 base 날짜로 넣는다.
+   */
+  function parseLine(raw, base) {
+    let s = String(raw).trim().replace(/^[•*·]\s*/, "");
+    if (!s) return null;
+    let cat = null;
+    const tag = s.match(/^(?:\[(중요|할\s?일|금액|일정)\]|(!)|([☐□]))\s*/);
+    if (tag) {
+      const t = (tag[1] || "").replace(/\s/g, "");
+      cat = tag[2] || t === "중요" ? "important" : tag[3] || t === "할일" ? "todo" : t === "금액" ? "money" : "normal";
+      s = s.slice(tag[0].length);
+    }
+    const bd = parse(base), by = bd.getFullYear(), bm = bd.getMonth() + 1;
+    const md = (mo, d) => makeDate(mo < bm - 6 ? by + 1 : by, mo, d);
+    let date = null, m;
+    const take = (len) => { s = s.slice(len).replace(/^\s*(\([일월화수목금토]\))?[\s,]*/, ""); };
+    if ((m = s.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})\.?/))) { date = makeDate(+m[1], +m[2], +m[3]); take(m[0].length); }
+    else if ((m = s.match(/^(\d{1,2})월\s*(\d{1,2})일/))) { date = md(+m[1], +m[2]); take(m[0].length); }
+    else if ((m = s.match(/^(\d{1,2})[./](\d{1,2})\.?(?=[\s(,]|$)/))) { date = md(+m[1], +m[2]); take(m[0].length); }
+    else if ((m = s.match(/^(\d{1,2})일(?=[\s(,]|$)/))) {
+      date = makeDate(by, bm, +m[1]);
+      if (date && date < base) date = makeDate(bm === 12 ? by + 1 : by, bm === 12 ? 1 : bm + 1, +m[1]);
+      take(m[0].length);
+    } else if ((m = s.match(/^(오늘|내일|모레)(?=[\s,]|$)/))) {
+      date = addDays(today(), { 오늘: 0, 내일: 1, 모레: 2 }[m[1]]);
+      take(m[0].length);
+    } else if ((m = s.match(/^(?:(이번\s?주|다음\s?주)\s*)?([일월화수목금토])(요일)?(?=[\s,]|$)/)) && (m[1] || m[3])) {
+      const dow = "일월화수목금토".indexOf(m[2]);
+      if (m[1]) {
+        const monday = addDays(base, -((bd.getDay() + 6) % 7));
+        date = addDays(monday, (/다음/.test(m[1]) ? 7 : 0) + (dow + 6) % 7);
+      } else date = addDays(base, (dow - bd.getDay() + 7) % 7);
+      take(m[0].length);
+    }
+    if (!s) return null;
+    let amount = null;
+    if (cat === "money" || (!cat && /원\s*$/.test(s))) {
+      const p = parseAmount(s);
+      if (p.amount != null) { s = p.title; amount = p.amount; if (!cat) cat = "money"; }
+    }
+    if (!cat) cat = "normal";
+    let start = "", end = "";
+    if (cat !== "todo") {
+      const r = s.match(/^(\d{1,2}):(\d{2})\s*[~-]\s*(\d{1,2}):(\d{2})\s+(.+)$/);
+      if (r && +r[1] < 24 && +r[3] < 24 && +r[2] < 60 && +r[4] < 60) {
+        start = `${pad(+r[1])}:${r[2]}`;
+        end = `${pad(+r[3])}:${r[4]}`;
+        s = r[5];
+      } else {
+        const q = parseQuick(s);
+        if (q.time) { start = q.time; s = q.title; }
+      }
+    }
+    return { cat, title: s.trim().slice(0, 200), date: date || base, allDay: !start, start, end, amount, hadDate: !!date };
+  }
+  const won = (n) => (Number(n) || 0).toLocaleString("ko-KR") + "원";
   const addMinutes = (t, n) => {
     const [h, m] = t.split(":").map(Number);
     const v = Math.min(23 * 60 + 59, h * 60 + m + n);
@@ -119,6 +193,6 @@ const U = (() => {
   return {
     pad, ymd, parse, addDays, today, monthKey, shiftMonth, hm, DOW, esc, uid, clamp, clone,
     monthGrid, weekStartOf, fmtTime, fmtDate, fmtShort, holiday, seasonOf, SEASON_NAME,
-    parseQuick, addMinutes
+    parseQuick, addMinutes, parseAmount, parseLine, won
   };
 })();
